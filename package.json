@@ -9,7 +9,8 @@
     "build:chrome": "node scripts/build-ext.mjs chrome",
     "build:firefox": "node scripts/build-ext.mjs firefox",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "package": "npm run build && node scripts/package-ext.mjs"
   },
   "dependencies": {
     "@noble/hashes": "^1.8.0",
