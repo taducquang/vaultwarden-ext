@@ -134,6 +134,15 @@ export class SessionManager {
     await this.storage.setVault(this.vault);
   }
 
+  async sendEmailTwoFactor(args: { serverUrl: string; email: string; masterPassword: string }): Promise<void> {
+    const serverUrl = cleanServerUrl(args.serverUrl);
+    const email = args.email.trim().toLowerCase();
+    const kdf = await this.api.prelogin(serverUrl, email);
+    const masterKey = await deriveMasterKey(args.masterPassword, email, kdf);
+    const hash = await deriveMasterPasswordHash(masterKey, args.masterPassword);
+    await this.api.sendEmailTwoFactor(serverUrl, email, hash);
+  }
+
   // ---------- login ----------
   async login(args: LoginArgs): Promise<void> {
     await this.hydrate();

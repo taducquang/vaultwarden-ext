@@ -1,26 +1,26 @@
 import { ext } from '../shared/browser';
 
-const POPOUT_KEY = 'vwPopoutWindowId';
-let memWindowId: number | null = null;
+const POPOUT_TAB_KEY = 'vwPopoutTabId';
+let memTabId: number | null = null;
 
-async function getStoredWindowId(): Promise<number | null> {
+async function getStoredTabId(): Promise<number | null> {
   if (ext?.storage?.session) {
     try {
-      const r = (await ext.storage.session.get(POPOUT_KEY)) as Record<string, unknown>;
-      if (typeof r?.[POPOUT_KEY] === 'number') memWindowId = r[POPOUT_KEY] as number;
+      const r = (await ext.storage.session.get(POPOUT_TAB_KEY)) as Record<string, unknown>;
+      if (typeof r?.[POPOUT_TAB_KEY] === 'number') memTabId = r[POPOUT_TAB_KEY] as number;
     } catch {
       /* fallback */
     }
   }
-  return memWindowId;
+  return memTabId;
 }
 
-async function setStoredWindowId(id: number | null): Promise<void> {
-  memWindowId = id;
+async function setStoredTabId(id: number | null): Promise<void> {
+  memTabId = id;
   if (ext?.storage?.session) {
     try {
-      if (id === null) await ext.storage.session.remove(POPOUT_KEY);
-      else await ext.storage.session.set({ [POPOUT_KEY]: id });
+      if (id === null) await ext.storage.session.remove(POPOUT_TAB_KEY);
+      else await ext.storage.session.set({ [POPOUT_TAB_KEY]: id });
     } catch {
       /* ignore */
     }
@@ -28,52 +28,43 @@ async function setStoredWindowId(id: number | null): Promise<void> {
 }
 
 /**
- * Opens (or focuses if already open) a persistent standalone extension window
- * that does NOT dismiss when clicking outside or switching apps/tabs.
+ * Opens (or focuses if already open) the extension UI in a dedicated normal
+ * browser tab so clicking outside or switching tabs never closes it.
  */
 export async function openPopoutWindow(view: 'login' | 'save' | 'vault' = 'login'): Promise<boolean> {
   const url = ext.runtime.getURL(`popup/index.html?window=1&view=${encodeURIComponent(view)}`);
-  const width = view === 'save' ? 400 : 420;
-  const height = view === 'save' ? 440 : 620;
 
-  const existingId = await getStoredWindowId();
-  if (existingId !== null && ext.windows?.get) {
+  const existingId = await getStoredTabId();
+  if (existingId !== null && ext.tabs?.get) {
     try {
-      const win = await ext.windows.get(existingId, { populate: true });
-      if (win?.id !== undefined) {
-        const tab = win.tabs?.[0];
-        if (tab?.id && tab.url !== url) {
-          await ext.tabs.update(tab.id, { url });
+      const tab = await ext.tabs.get(existingId);
+      if (tab?.id !== undefined) {
+        const updateProps: chrome.tabs.UpdateProperties = { active: true };
+        if (tab.url !== url) updateProps.url = url;
+        await ext.tabs.update(tab.id, updateProps);
+        if (tab.windowId !== undefined && ext.windows?.update) {
+          await ext.windows.update(tab.windowId, { focused: true }).catch(() => undefined);
         }
-        await ext.windows.update(win.id, { focused: true });
         return true;
       }
     } catch {
-      await setStoredWindowId(null);
-    }
-  }
-
-  if (ext.windows?.create) {
-    try {
-      const win = await ext.windows.create({ url, type: 'popup', width, height, focused: true });
-      if (win?.id !== undefined) {
-        await setStoredWindowId(win.id);
-        return true;
-      }
-    } catch {
-      /* fall through to tab fallback */
+      await setStoredTabId(null);
     }
   }
 
   try {
-    await ext.tabs.create({ url });
-    return true;
+    const tab = await ext.tabs.create({ url, active: true });
+    if (tab?.id !== undefined) {
+      await setStoredTabId(tab.id);
+      return true;
+    }
   } catch {
-    return false;
+    /* ignore */
   }
+  return false;
 }
 
-export async function clearPopoutWindowId(windowId: number): Promise<void> {
-  const current = await getStoredWindowId();
-  if (current === windowId) await setStoredWindowId(null);
+export async function clearPopoutTabId(tabId: number): Promise<void> {
+  const current = await getStoredTabId();
+  if (current === tabId) await setStoredTabId(null);
 }

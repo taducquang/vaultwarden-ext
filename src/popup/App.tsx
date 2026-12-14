@@ -157,7 +157,7 @@ export function App() {
         {!IS_STANDALONE && (
           <button
             className="icon"
-            title="Open in persistent window"
+            title="Open in a new tab"
             onClick={() => void openPopout('vault')}
           >
             ↗

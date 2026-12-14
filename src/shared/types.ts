@@ -179,6 +179,7 @@ export type BgMessage =
       twoFactorProvider?: number;
     }
   | { type: 'SAVE_LOGIN_HINTS'; serverUrl: string; email: string }
+  | { type: 'SEND_TWO_FACTOR_EMAIL'; serverUrl: string; email: string; masterPassword: string }
   | { type: 'LOGOUT' }
   | { type: 'SYNC' }
   | { type: 'SAVE_LOGIN'; input: LoginInput }

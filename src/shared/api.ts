@@ -59,9 +59,18 @@ export const fetchImpl = { fn: (...args: Parameters<typeof fetch>) => fetch(...a
 const TIMEOUT_MS = 20000;
 
 export function cleanServerUrl(url: string): string {
-  let u = url.trim().replace(/\/+$/, '');
-  if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
-  return u;
+  let s = url.trim();
+  if (!s) return '';
+  if (!/^https?:\/\//i.test(s)) s = 'https://' + s;
+  try {
+    const u = new URL(s);
+    // Strip hash fragments (e.g. https://vw.xn--yia.net/#/login) and query params
+    let pathname = u.pathname.replace(/\/+$/, '');
+    pathname = pathname.replace(/\/(login|lock|vault|register)$/i, '');
+    return `${u.origin}${pathname}`;
+  } catch {
+    return s.replace(/[#?].*$/, '').replace(/\/+$/, '');
+  }
 }
 
 async function request(url: string, init: RequestInit): Promise<Response> {
@@ -77,14 +86,29 @@ async function request(url: string, init: RequestInit): Promise<Response> {
   }
 }
 
-async function readJson(res: Response): Promise<Record<string, unknown>> {
+function isHtmlText(text: string): boolean {
+  return /^\s*<!doctype\s+html\b|^\s*<html\b/i.test(text);
+}
+
+async function readJson(res: Response): Promise<{ json: Record<string, unknown>; isHtml: boolean }> {
   const text = await res.text();
-  if (!text) return {};
+  if (!text) return { json: {}, isHtml: false };
   try {
     const parsed = JSON.parse(text);
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+    return {
+      json: parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {},
+      isHtml: false,
+    };
   } catch {
-    return { message: text.slice(0, 200) };
+    if (isHtmlText(text)) {
+      return {
+        json: {
+          message: `Server returned an HTML page instead of Vaultwarden JSON (HTTP ${res.status}). Check that Server URL is your Vaultwarden root URL (e.g. https://vault.example.com) and is not blocked by a reverse-proxy login or firewall.`,
+        },
+        isHtml: true,
+      };
+    }
+    return { json: { message: text.slice(0, 200) }, isHtml: false };
   }
 }
 
@@ -114,7 +138,8 @@ async function authedJson(
   });
   if (res.status === 401) throw new VaultAuthError('Access token rejected', 401);
   if (res.status >= 500) throw new VaultNetworkError(`Server error ${res.status}`);
-  const json = await readJson(res);
+  const { json, isHtml } = await readJson(res);
+  if (isHtml) throw new VaultNetworkError(errMessage(json, `Unexpected HTML response (${res.status})`));
   if (!res.ok) throw new VaultApiError(errMessage(json, `Request failed (${res.status})`), res.status);
   return json;
 }
@@ -127,8 +152,8 @@ export async function prelogin(serverUrl: string, email: string): Promise<KdfCon
   let res = await request(`${base}/identity/accounts/prelogin`, { method: 'POST', headers, body });
   if (res.status === 404) res = await request(`${base}/api/accounts/prelogin`, { method: 'POST', headers, body });
   if (res.status >= 500) throw new VaultNetworkError(`Server error ${res.status}`);
-  const json = await readJson(res);
-  if (!res.ok) throw new VaultApiError(errMessage(json, `Prelogin failed (${res.status})`), res.status);
+  const { json, isHtml } = await readJson(res);
+  if (!res.ok || isHtml) throw new VaultApiError(errMessage(json, `Prelogin failed (${res.status})`), res.status);
   const kdf = Number(pick(json, 'Kdf', 'kdf') ?? KdfType.PBKDF2) as KdfType;
   return {
     kdf,
@@ -136,6 +161,24 @@ export async function prelogin(serverUrl: string, email: string): Promise<KdfCon
     memory: pick<number | null>(json, 'KdfMemory', 'kdfMemory') ?? undefined,
     parallelism: pick<number | null>(json, 'KdfParallelism', 'kdfParallelism') ?? undefined,
   };
+}
+
+export async function sendEmailTwoFactor(
+  serverUrl: string,
+  email: string,
+  masterPasswordHash: string,
+): Promise<void> {
+  const base = cleanServerUrl(serverUrl);
+  const res = await request(`${base}/api/two-factor/send-email-login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ email, masterPasswordHash }),
+  });
+  if (res.status >= 500) throw new VaultNetworkError(`Server error ${res.status}`);
+  if (!res.ok) {
+    const { json } = await readJson(res);
+    throw new VaultApiError(errMessage(json, `Could not send email verification code (${res.status})`), res.status);
+  }
 }
 
 export interface TokenResponse {
@@ -196,11 +239,19 @@ export async function loginWithPassword(p: LoginParams): Promise<TokenResponse> 
     body: form.toString(),
   });
   if (res.status >= 500) throw new VaultNetworkError(`Server error ${res.status}`);
-  const json = await readJson(res);
+  const { json, isHtml } = await readJson(res);
+  if (isHtml) throw new VaultApiError(errMessage(json, `Unexpected HTML response (${res.status})`), res.status);
   if (!res.ok) {
-    const providers = (pick<unknown>(json, 'TwoFactorProviders', 'twoFactorProviders') ?? null) as unknown;
-    if (Array.isArray(providers) && providers.length > 0) {
-      throw new VaultTwoFactorRequiredError(providers.map((x) => Number(x)));
+    const rawProviders = pick<unknown>(json, 'TwoFactorProviders', 'twoFactorProviders');
+    const providers2 = pick<Record<string, unknown>>(json, 'TwoFactorProviders2', 'twoFactorProviders2');
+    const list = Array.isArray(rawProviders)
+      ? rawProviders.map((x) => Number(x))
+      : providers2 && typeof providers2 === 'object'
+        ? Object.keys(providers2).map((x) => Number(x))
+        : [];
+    const valid = list.filter((n) => Number.isFinite(n));
+    if (valid.length > 0) {
+      throw new VaultTwoFactorRequiredError(valid);
     }
     throw new VaultAuthError(errMessage(json, 'Login failed. Check your email and master password.'), res.status);
   }
@@ -219,7 +270,9 @@ export async function refreshAccessToken(serverUrl: string, refreshToken: string
     body: form.toString(),
   });
   if (res.status >= 500) throw new VaultNetworkError(`Server error ${res.status}`);
-  const json = await readJson(res);
+  const { json, isHtml } = await readJson(res);
+  // HTML on refresh (e.g. captive portal / reverse-proxy login) is a network issue, never wipe vault!
+  if (isHtml) throw new VaultNetworkError(errMessage(json, `Unexpected HTML response (${res.status})`));
   if (!res.ok) {
     // 400 invalid_grant / 401: the server told us the session is gone.
     if (res.status === 400 || res.status === 401 || res.status === 403) {
@@ -278,6 +331,7 @@ export async function deleteCipher(serverUrl: string, accessToken: string, id: s
 
 export const api = {
   prelogin,
+  sendEmailTwoFactor,
   loginWithPassword,
   refreshAccessToken,
   syncVault,

@@ -6,7 +6,7 @@ import { matchLogins } from '../shared/uriMatch';
 import type { BgMessage, PendingSavePrompt } from '../shared/types';
 import { registerCommands } from './commands';
 import { rebuildContextMenu, registerContextMenuClicks } from './contextMenu';
-import { clearPopoutWindowId, openPopoutWindow } from './popout';
+import { clearPopoutTabId, openPopoutWindow } from './popout';
 import {
   SAVE_NOTIF_PREFIX,
   SavePromptStore,
@@ -237,10 +237,6 @@ if (ext.notifications?.onClicked) {
   });
 }
 
-if (ext.windows?.onRemoved) {
-  ext.windows.onRemoved.addListener((windowId) => void clearPopoutWindowId(windowId));
-}
-
 if (ext.runtime.onUpdateAvailable) {
   ext.runtime.onUpdateAvailable.addListener((details) => {
     stagedUpdateVersion = details.version;
@@ -288,6 +284,7 @@ ext.tabs.onActivated.addListener(() => void refreshActiveTab());
 ext.tabs.onRemoved.addListener((tabId) => {
   void tabState.clearTab(tabId);
   void savePrompts.clearTab(tabId);
+  void clearPopoutTabId(tabId);
 });
 ext.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (change.url || change.status === 'complete') {
@@ -319,6 +316,13 @@ async function handle(msg: BgMessage, sender: chrome.runtime.MessageSender): Pro
     case 'SAVE_LOGIN_HINTS':
       await storage.setLastLoginHints(msg.serverUrl.trim(), msg.email.trim());
       return { ok: true };
+    case 'SEND_TWO_FACTOR_EMAIL':
+      try {
+        await sm.sendEmailTwoFactor(msg);
+        return { ok: true };
+      } catch (e) {
+        return errorPayload(e);
+      }
     case 'LOGOUT':
       await savePrompts.setPending(null);
       await sm.logout();
