@@ -78,15 +78,49 @@ function zipDir(dir) {
   return Buffer.concat([...parts, cd, end]);
 }
 
+const GITHUB_REPO = 'taducquang/vaultwarden-ext';
 const sums = [];
 for (const target of ['chrome', 'firefox']) {
   const dir = join(dist, target);
   if (!existsSync(join(dir, 'manifest.json'))) throw new Error(`dist/${target} missing – run npm run build first`);
   const zipName = `vaultwarden-ext-v${version}-${target}.zip`;
   const buf = zipDir(dir);
+  const sha = createHash('sha256').update(buf).digest('hex');
   writeFileSync(join(dist, zipName), buf);
-  sums.push(`${createHash('sha256').update(buf).digest('hex')}  ${zipName}`);
+  sums.push(`${sha}  ${zipName}`);
   console.log(`packaged dist/${zipName} (${(buf.length / 1024).toFixed(0)} KiB)`);
+
+  if (target === 'firefox') {
+    const xpiName = `vaultwarden-ext-v${version}-firefox.xpi`;
+    writeFileSync(join(dist, xpiName), buf);
+    sums.push(`${sha}  ${xpiName}`);
+    console.log(`packaged dist/${xpiName} (${(buf.length / 1024).toFixed(0)} KiB)`);
+
+    const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
+    const gecko = manifest.browser_specific_settings?.gecko;
+    if (gecko?.id) {
+      const updatesManifest = {
+        addons: {
+          [gecko.id]: {
+            updates: [
+              {
+                version,
+                update_link: `https://github.com/${GITHUB_REPO}/releases/download/v${version}/${xpiName}`,
+                update_hash: `sha256:${sha}`,
+                applications: {
+                  gecko: {
+                    strict_min_version: gecko.strict_min_version ?? '115.0',
+                  },
+                },
+              },
+            ],
+          },
+        },
+      };
+      writeFileSync(join(dist, 'updates.json'), JSON.stringify(updatesManifest, null, 2) + '\n');
+      console.log('wrote dist/updates.json');
+    }
+  }
 }
 writeFileSync(join(dist, 'SHA256SUMS.txt'), sums.join('\n') + '\n');
 console.log('wrote dist/SHA256SUMS.txt');

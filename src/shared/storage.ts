@@ -5,6 +5,7 @@ import {
   type VaultData,
   type VaultSession,
 } from './types';
+import { DEFAULT_UPDATE_DATA, type StoredUpdateData } from './updater';
 
 /** Minimal key-value store, implemented over storage.local (and in-memory for tests). */
 export interface KvStore {
@@ -46,6 +47,7 @@ const K_GEN = 'genOptions';
 const K_DEVICE = 'deviceIdentifier';
 const K_SERVER = 'lastServerUrl';
 const K_EMAIL = 'lastEmail';
+const K_UPDATE = 'updateState';
 
 export const EMPTY_VAULT: VaultData = { logins: [], rawCiphers: {}, folders: [] };
 
@@ -99,5 +101,13 @@ export class Storage {
   async setLastLoginHints(serverUrl: string, email: string): Promise<void> {
     await this.kv.set(K_SERVER, serverUrl);
     await this.kv.set(K_EMAIL, email);
+  }
+
+  async getUpdateData(): Promise<StoredUpdateData> {
+    const raw = (await this.kv.get(K_UPDATE)) as Partial<StoredUpdateData> | undefined;
+    return { ...DEFAULT_UPDATE_DATA, ...(raw ?? {}) };
+  }
+  async setUpdateData(data: StoredUpdateData): Promise<void> {
+    await this.kv.set(K_UPDATE, data);
   }
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { PublicState } from '../background/sessionManager';
-import type { DecryptedFolder, DecryptedLogin } from '../shared/types';
+import { ext } from '../shared/browser';
+import type { DecryptedFolder, DecryptedLogin, UpdateState } from '../shared/types';
 import { GeneratorView } from './GeneratorView';
 import { ItemEditor } from './ItemEditor';
 import { LoginView } from './LoginView';
@@ -13,6 +14,7 @@ type Editing = { login: DecryptedLogin | null } | null;
 
 export function App() {
   const [state, setState] = useState<PublicState | null>(null);
+  const [update, setUpdate] = useState<UpdateState | null>(null);
   const [tab, setTab] = useState<Tab>('vault');
   const [logins, setLogins] = useState<DecryptedLogin[]>([]);
   const [folders, setFolders] = useState<DecryptedFolder[]>([]);
@@ -28,11 +30,12 @@ export function App() {
   }, []);
 
   const refresh = useCallback(async () => {
-    const r = await rpc({ type: 'GET_STATE' });
+    const [r, u] = await Promise.all([rpc({ type: 'GET_STATE' }), rpc({ type: 'GET_UPDATE_STATE' })]);
     if (r.state) {
       setState(r.state);
       if (r.state.status === 'unlocked') await loadVault();
     }
+    if (u.update) setUpdate(u.update);
   }, [loadVault]);
 
   useEffect(() => {
@@ -69,6 +72,15 @@ export function App() {
     );
   }
 
+  const showUpdateBanner =
+    !!update?.updateAvailable && !!update.latestVersion && update.dismissedVersion !== update.latestVersion;
+
+  const dismissUpdate = async () => {
+    if (!update?.latestVersion) return;
+    const r = await rpc({ type: 'DISMISS_UPDATE', version: update.latestVersion });
+    if (r.update) setUpdate(r.update);
+  };
+
   return (
     <div className="app">
       <div className="topbar">
@@ -82,9 +94,30 @@ export function App() {
         {(['vault', 'generator', 'settings'] as Tab[]).map((t) => (
           <button key={t} className={tab === t ? 'active' : ''} onClick={() => setTab(t)}>
             {t === 'vault' ? 'Vault' : t === 'generator' ? 'Generator' : 'Settings'}
+            {t === 'settings' && update?.updateAvailable && <span className="tab-dot" title={`Update v${update.latestVersion} available`} />}
           </button>
         ))}
       </div>
+      {showUpdateBanner && update && (
+        <div className="update-bar">
+          <span className="update-text">Update v{update.latestVersion} available</span>
+          <button
+            className="btn small primary"
+            onClick={() => void ext.tabs.create({ url: update.downloadUrl })}
+          >
+            Download
+          </button>
+          <button
+            className="btn small"
+            onClick={() => void ext.tabs.create({ url: update.releaseUrl })}
+          >
+            Notes
+          </button>
+          <button className="icon" title="Dismiss" onClick={() => void dismissUpdate()}>
+            ×
+          </button>
+        </div>
+      )}
       {tab === 'vault' && (
         <VaultList
           state={state}
@@ -97,7 +130,9 @@ export function App() {
         />
       )}
       {tab === 'generator' && <GeneratorView />}
-      {tab === 'settings' && <SettingsView state={state} onChange={(s) => setState(s)} />}
+      {tab === 'settings' && (
+        <SettingsView state={state} onChange={(s) => setState(s)} update={update} onUpdateChange={setUpdate} />
+      )}
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { ext } from '../shared/browser';
-import type { BgMessage, DecryptedFolder, DecryptedLogin } from '../shared/types';
+import type { BgMessage, DecryptedFolder, DecryptedLogin, UpdateState } from '../shared/types';
 import type { PublicState } from '../background/sessionManager';
 
 export interface RpcResult {
@@ -13,6 +13,7 @@ export interface RpcResult {
   folders?: DecryptedFolder[];
   login?: DecryptedLogin;
   matches?: string[];
+  update?: UpdateState;
 }
 
 export async function rpc(msg: BgMessage): Promise<RpcResult> {

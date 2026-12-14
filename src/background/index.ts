@@ -9,8 +9,10 @@ import { rebuildContextMenu, registerContextMenuClicks } from './contextMenu';
 import { SessionManager } from './sessionManager';
 import { refreshBadge, runAction, type ActionDeps } from './tabActions';
 import { TabLoginStore } from './tabState';
+import { UpdateManager } from './updateManager';
 
 const SYNC_ALARM = 'vw-sync';
+const UPDATE_ALARM = 'vw-update-check';
 
 function detectDevice(): { deviceType: number; deviceName: string } {
   const ua = navigator.userAgent;
@@ -41,6 +43,11 @@ const sm: SessionManager = new SessionManager({
 });
 const tabState = new TabLoginStore();
 const deps: ActionDeps = { sm, storage, tabState };
+const updater = new UpdateManager({
+  storage,
+  target: device.deviceType === 3 ? 'firefox' : 'chrome',
+  getCurrentVersion: () => ext.runtime.getManifest().version,
+});
 
 async function refreshActiveTab() {
   const tab = await currentTab();
@@ -54,12 +61,16 @@ registerCommands(deps);
 
 ext.runtime.onInstalled.addListener(() => {
   void ext.alarms.create(SYNC_ALARM, { periodInMinutes: 15 });
+  void ext.alarms.create(UPDATE_ALARM, { periodInMinutes: 360 });
   void refreshActiveTab();
+  void updater.check();
 });
 ext.runtime.onStartup.addListener(() => {
   void ext.alarms.create(SYNC_ALARM, { periodInMinutes: 15 });
+  void ext.alarms.create(UPDATE_ALARM, { periodInMinutes: 360 });
   void (async () => {
     await refreshActiveTab();
+    void updater.check();
     try {
       await sm.hydrate();
       if (sm.isUnlocked()) await sm.sync();
@@ -70,6 +81,10 @@ ext.runtime.onStartup.addListener(() => {
 });
 
 ext.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === UPDATE_ALARM) {
+    void updater.check();
+    return;
+  }
   if (alarm.name !== SYNC_ALARM) return;
   void (async () => {
     try {
@@ -145,6 +160,14 @@ async function handle(msg: BgMessage): Promise<unknown> {
       const ok = await runAction(deps, msg.action, { tabId: tab.id, url: tab.url ?? '' }, { loginId: msg.loginId });
       return { ok };
     }
+    case 'GET_UPDATE_STATE':
+      return { ok: true, update: await updater.getState() };
+    case 'CHECK_UPDATES':
+      return { ok: true, update: await updater.check({ force: true }) };
+    case 'SET_AUTO_UPDATE_CHECK':
+      return { ok: true, update: await updater.setAutoCheck(msg.enabled) };
+    case 'DISMISS_UPDATE':
+      return { ok: true, update: await updater.dismiss(msg.version) };
   }
 }
 

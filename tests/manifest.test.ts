@@ -63,16 +63,18 @@ describe.each(['chrome', 'firefox'] as const)('%s build', (target) => {
 });
 
 describe('browser specifics', () => {
-  it('chrome uses a service worker (and no `scripts`)', () => {
+  it('chrome uses a service worker (and no `scripts` or self-hosted `update_url`)', () => {
     const m = read('chrome');
     expect(m.background.service_worker).toBe('background.js');
     expect(m.background.scripts).toBeUndefined();
     expect(m.browser_specific_settings).toBeUndefined();
+    expect(m.update_url).toBeUndefined();
   });
-  it('firefox uses event-page scripts plus a gecko id', () => {
+  it('firefox uses event-page scripts plus a gecko id and GitHub update_url', () => {
     const m = read('firefox');
     expect(m.background.scripts).toEqual(['background.js']);
     expect(m.background.service_worker).toBeUndefined();
     expect(m.browser_specific_settings.gecko.id).toMatch(/@/);
+    expect(m.browser_specific_settings.gecko.update_url).toMatch(/^https:\/\/github\.com\/.*\/updates\.json$/);
   });
 });

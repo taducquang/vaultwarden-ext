@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { PublicState } from '../background/sessionManager';
 import { ext, isFirefox } from '../shared/browser';
+import type { UpdateState } from '../shared/types';
 import { rpc } from './rpc';
 
 const LABELS: Record<string, string> = {
@@ -10,9 +11,20 @@ const LABELS: Record<string, string> = {
   _execute_action: 'Open this popup',
 };
 
-export function SettingsView({ state, onChange }: { state: PublicState; onChange: (s: PublicState) => void }) {
+export function SettingsView({
+  state,
+  onChange,
+  update,
+  onUpdateChange,
+}: {
+  state: PublicState;
+  onChange: (s: PublicState) => void;
+  update: UpdateState | null;
+  onUpdateChange: (u: UpdateState) => void;
+}) {
   const [cmds, setCmds] = useState<Array<{ name: string; shortcut: string }>>([]);
   const [msg, setMsg] = useState('');
+  const [checking, setChecking] = useState(false);
 
   useEffect(() => {
     void (async () => {
@@ -34,6 +46,18 @@ export function SettingsView({ state, onChange }: { state: PublicState; onChange
   const logout = async () => {
     const r = await rpc({ type: 'LOGOUT' });
     if (r.state) onChange(r.state);
+  };
+
+  const checkUpdates = async () => {
+    setChecking(true);
+    const r = await rpc({ type: 'CHECK_UPDATES' });
+    setChecking(false);
+    if (r.update) onUpdateChange(r.update);
+  };
+
+  const toggleAutoCheck = async (enabled: boolean) => {
+    const r = await rpc({ type: 'SET_AUTO_UPDATE_CHECK', enabled });
+    if (r.update) onUpdateChange(r.update);
   };
 
   const openShortcuts = () => {
@@ -60,6 +84,53 @@ export function SettingsView({ state, onChange }: { state: PublicState; onChange
         </div>
         {msg && <div style={{ marginTop: 8, color: 'var(--muted)' }}>{msg}</div>}
       </div>
+
+      {update && (
+        <div className="card">
+          <h3>Updates</h3>
+          <div className="kv"><span>Installed</span><span>v{update.currentVersion}</span></div>
+          <div className="kv">
+            <span>Latest</span>
+            <span style={{ color: update.updateAvailable ? 'var(--accent)' : update.latestVersion ? 'var(--ok)' : 'var(--muted)' }}>
+              {update.latestVersion ? `v${update.latestVersion}${update.updateAvailable ? ' (available)' : ' (up to date)'}` : 'Not checked yet'}
+            </span>
+          </div>
+          <div className="kv"><span>Last checked</span><span>{fmt(update.checkedAt)}</span></div>
+          <label className="check" style={{ marginTop: 8 }}>
+            <input
+              type="checkbox"
+              checked={update.autoCheck}
+              onChange={(e) => void toggleAutoCheck(e.target.checked)}
+            />
+            <span>Check GitHub automatically every 6 hours</span>
+          </label>
+          <div className="row" style={{ marginTop: 10 }}>
+            <button className="btn small" onClick={() => void checkUpdates()} disabled={checking}>
+              {checking ? 'Checking…' : 'Check now'}
+            </button>
+            {update.updateAvailable && (
+              <button
+                className="btn small primary"
+                onClick={() => void ext.tabs.create({ url: update.downloadUrl })}
+              >
+                Download v{update.latestVersion}
+              </button>
+            )}
+            <button
+              className="btn small"
+              onClick={() => void ext.tabs.create({ url: update.releaseUrl })}
+            >
+              Releases
+            </button>
+          </div>
+          {update.lastError && <div style={{ marginTop: 8, color: 'var(--warn)', fontSize: 11 }}>{update.lastError}</div>}
+          <div style={{ color: 'var(--muted)', fontSize: 11, marginTop: 8 }}>
+            {isFirefox
+              ? 'Firefox checks GitHub updates.json automatically when installed from the .xpi release.'
+              : 'Chrome blocks self-updating unpacked extensions; download the zip and reload at chrome://extensions.'}
+          </div>
+        </div>
+      )}
 
       <div className="card">
         <h3>Keyboard shortcuts</h3>

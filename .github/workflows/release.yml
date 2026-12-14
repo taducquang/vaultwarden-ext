@@ -53,6 +53,8 @@ jobs:
           gh release create "$TAG" \
             "dist/vaultwarden-ext-${TAG}-chrome.zip" \
             "dist/vaultwarden-ext-${TAG}-firefox.zip" \
+            "dist/vaultwarden-ext-${TAG}-firefox.xpi" \
+            dist/updates.json \
             dist/SHA256SUMS.txt \
             --target "$GITHUB_SHA" \
             --title "$TAG" \

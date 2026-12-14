@@ -60,6 +60,7 @@ export function buildManifest(target: Target, version: string): Record<string, u
       gecko: {
         id: 'vaultwarden-clean@taducquang.dev',
         strict_min_version: '115.0',
+        update_url: 'https://github.com/taducquang/vaultwarden-ext/releases/latest/download/updates.json',
         data_collection_permissions: { required: ['none'] },
       },
     };

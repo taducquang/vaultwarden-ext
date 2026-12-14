@@ -140,6 +140,20 @@ export interface LoginInput {
   favorite: boolean;
 }
 
+export interface UpdateState {
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseUrl: string;
+  downloadUrl: string;
+  releaseNotes: string;
+  publishedAt: string;
+  checkedAt: number;
+  dismissedVersion: string;
+  autoCheck: boolean;
+  lastError: string;
+}
+
 /** Messages popup -> background */
 export type BgMessage =
   | { type: 'GET_STATE' }
@@ -157,7 +171,11 @@ export type BgMessage =
   | { type: 'DELETE_LOGIN'; id: string }
   | { type: 'GET_VAULT' }
   | { type: 'GET_MATCHES'; url: string }
-  | { type: 'ACTION_ON_TAB'; action: ContentAction; loginId?: string; text?: string };
+  | { type: 'ACTION_ON_TAB'; action: ContentAction; loginId?: string; text?: string }
+  | { type: 'GET_UPDATE_STATE' }
+  | { type: 'CHECK_UPDATES' }
+  | { type: 'SET_AUTO_UPDATE_CHECK'; enabled: boolean }
+  | { type: 'DISMISS_UPDATE'; version: string };
 
 export type ContentAction =
   | 'AUTOFILL_LOGIN'
