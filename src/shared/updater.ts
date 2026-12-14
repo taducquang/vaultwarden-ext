@@ -68,13 +68,18 @@ export function isUpdateAvailable(currentVersion: string, latestVersion: string 
   return compareVersions(latestVersion, currentVersion) > 0;
 }
 
-export function toPublicUpdateState(currentVersion: string, stored: StoredUpdateData): UpdateState {
+export function toPublicUpdateState(
+  currentVersion: string,
+  stored: StoredUpdateData,
+  canAutoUpdate = false,
+): UpdateState {
   const current = normalizeVersion(currentVersion);
   const latest = stored.latestVersion ? normalizeVersion(stored.latestVersion) : null;
   return {
     currentVersion: current,
     latestVersion: latest,
     updateAvailable: isUpdateAvailable(current, latest),
+    canAutoUpdate,
     releaseUrl: stored.releaseUrl || RELEASES_PAGE_URL,
     downloadUrl: stored.downloadUrl || stored.releaseUrl || RELEASES_PAGE_URL,
     releaseNotes: stored.releaseNotes,

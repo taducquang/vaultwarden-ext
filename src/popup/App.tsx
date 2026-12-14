@@ -27,6 +27,8 @@ export function App() {
   const [url, setUrl] = useState('');
   const [editing, setEditing] = useState<Editing>(null);
   const [poppingOut, setPoppingOut] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [updateMsg, setUpdateMsg] = useState('');
 
   useEffect(() => {
     if (IS_STANDALONE) document.documentElement.classList.add('standalone');
@@ -130,6 +132,20 @@ export function App() {
     if (r.update) setUpdate(r.update);
   };
 
+  const triggerUpdate = async () => {
+    if (!update) return;
+    if (!update.canAutoUpdate) {
+      void ext.tabs.create({ url: update.downloadUrl });
+      return;
+    }
+    setUpdating(true);
+    setUpdateMsg('');
+    const r = await rpc({ type: 'APPLY_UPDATE' });
+    setUpdating(false);
+    if (r.ok) setUpdateMsg('Updating…');
+    else setUpdateMsg(r.error ?? 'Update failed');
+  };
+
   return (
     <div className="app">
       <div className="topbar">
@@ -167,12 +183,15 @@ export function App() {
       )}
       {showUpdateBanner && update && (
         <div className="update-bar">
-          <span className="update-text">Update v{update.latestVersion} available</span>
+          <span className="update-text" title={updateMsg || undefined}>
+            {updateMsg || `Update v${update.latestVersion} available`}
+          </span>
           <button
             className="btn small primary"
-            onClick={() => void ext.tabs.create({ url: update.downloadUrl })}
+            disabled={updating}
+            onClick={() => void triggerUpdate()}
           >
-            Download
+            {updating ? 'Updating…' : update.canAutoUpdate ? 'Update now' : 'Download'}
           </button>
           <button
             className="btn small"

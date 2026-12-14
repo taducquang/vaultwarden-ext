@@ -25,7 +25,9 @@ export function SettingsView({
   const [cmds, setCmds] = useState<Array<{ name: string; shortcut: string }>>([]);
   const [neverHosts, setNeverHosts] = useState<string[]>([]);
   const [msg, setMsg] = useState('');
+  const [updateMsg, setUpdateMsg] = useState('');
   const [checking, setChecking] = useState(false);
+  const [applying, setApplying] = useState(false);
 
   useEffect(() => {
     void (async () => {
@@ -58,9 +60,23 @@ export function SettingsView({
 
   const checkUpdates = async () => {
     setChecking(true);
+    setUpdateMsg('');
     const r = await rpc({ type: 'CHECK_UPDATES' });
     setChecking(false);
     if (r.update) onUpdateChange(r.update);
+  };
+
+  const applyUpdate = async () => {
+    if (!update) return;
+    if (!update.canAutoUpdate) {
+      void ext.tabs.create({ url: update.downloadUrl });
+      return;
+    }
+    setApplying(true);
+    setUpdateMsg('');
+    const r = await rpc({ type: 'APPLY_UPDATE' });
+    setApplying(false);
+    setUpdateMsg(r.ok ? 'Installing update and reloading…' : r.error ?? 'Update failed');
   };
 
   const toggleAutoCheck = async (enabled: boolean) => {
@@ -119,9 +135,10 @@ export function SettingsView({
             {update.updateAvailable && (
               <button
                 className="btn small primary"
-                onClick={() => void ext.tabs.create({ url: update.downloadUrl })}
+                disabled={applying}
+                onClick={() => void applyUpdate()}
               >
-                Download v{update.latestVersion}
+                {applying ? 'Updating…' : update.canAutoUpdate ? `Update to v${update.latestVersion}` : `Download v${update.latestVersion}`}
               </button>
             )}
             <button
@@ -131,11 +148,14 @@ export function SettingsView({
               Releases
             </button>
           </div>
+          {updateMsg && <div style={{ marginTop: 8, color: 'var(--accent)', fontSize: 11 }}>{updateMsg}</div>}
           {update.lastError && <div style={{ marginTop: 8, color: 'var(--warn)', fontSize: 11 }}>{update.lastError}</div>}
           <div style={{ color: 'var(--muted)', fontSize: 11, marginTop: 8 }}>
-            {isFirefox
-              ? 'Firefox checks GitHub updates.json automatically when installed from the .xpi release.'
-              : 'Chrome blocks self-updating unpacked extensions; download the zip and reload at chrome://extensions.'}
+            {update.canAutoUpdate
+              ? 'Auto-updates are active via GitHub updates.xml. Your browser updates automatically, or click Update to apply immediately.'
+              : isFirefox
+                ? 'Firefox checks GitHub updates.json automatically when installed from the .xpi release.'
+                : 'Unpacked builds cannot self-update. Install via the Helium/Chrome policy script to enable 1-click auto-updates.'}
           </div>
         </div>
       )}

@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from '
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
+import { CHROME_EXTENSION_ID, CHROME_UPDATE_XML_URL, buildUpdatesXml, packCrx3 } from './crx.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dist = join(root, 'dist');
@@ -27,7 +28,7 @@ function walk(dir) {
   });
 }
 
-function zipDir(dir) {
+function zipDir(dir, overrides = {}) {
   const files = walk(dir).sort();
   const parts = [];
   const central = [];
@@ -35,8 +36,9 @@ function zipDir(dir) {
   const DOS_TIME = 0; // fixed timestamp (1980-01-01) => reproducible archives
   const DOS_DATE = (0 << 9) | (1 << 5) | 1;
   for (const file of files) {
-    const name = Buffer.from(relative(dir, file).split(sep).join('/'), 'utf8');
-    const data = readFileSync(file);
+    const rel = relative(dir, file).split(sep).join('/');
+    const name = Buffer.from(rel, 'utf8');
+    const data = overrides[rel] ?? readFileSync(file);
     const comp = deflateRawSync(data, { level: 9 });
     const crc = crc32(data);
     const local = Buffer.alloc(30);
@@ -89,6 +91,32 @@ for (const target of ['chrome', 'firefox']) {
   writeFileSync(join(dist, zipName), buf);
   sums.push(`${sha}  ${zipName}`);
   console.log(`packaged dist/${zipName} (${(buf.length / 1024).toFixed(0)} KiB)`);
+
+  if (target === 'chrome' && process.env.CRX_PRIVATE_KEY_PEM) {
+    const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
+    const crxManifest = Buffer.from(
+      JSON.stringify({ ...manifest, update_url: CHROME_UPDATE_XML_URL }, null, 2),
+      'utf8',
+    );
+    const crxZip = zipDir(dir, { 'manifest.json': crxManifest });
+    const { crx, extensionId } = packCrx3(crxZip, process.env.CRX_PRIVATE_KEY_PEM);
+    if (extensionId !== CHROME_EXTENSION_ID) {
+      throw new Error(`CRX key mismatch: expected ${CHROME_EXTENSION_ID}, got ${extensionId}`);
+    }
+    const crxName = `vaultwarden-ext-v${version}-chrome.crx`;
+    const crxSha = createHash('sha256').update(crx).digest('hex');
+    writeFileSync(join(dist, crxName), crx);
+    sums.push(`${crxSha}  ${crxName}`);
+    console.log(`packaged dist/${crxName} (${(crx.length / 1024).toFixed(0)} KiB, id=${extensionId})`);
+
+    const xml = buildUpdatesXml({
+      extensionId,
+      version,
+      codebaseUrl: `https://github.com/${GITHUB_REPO}/releases/download/v${version}/${crxName}`,
+    });
+    writeFileSync(join(dist, 'updates.xml'), xml);
+    console.log('wrote dist/updates.xml');
+  }
 
   if (target === 'firefox') {
     const xpiName = `vaultwarden-ext-v${version}-firefox.xpi`;

@@ -13,6 +13,7 @@ export interface UpdateManagerDeps {
   storage: Storage;
   target: BrowserTarget;
   getCurrentVersion: () => string;
+  canAutoUpdate?: () => boolean;
   fetchImpl?: typeof fetch;
   now?: () => number;
 }
@@ -26,9 +27,13 @@ export class UpdateManager {
     return this.deps.now ? this.deps.now() : Date.now();
   }
 
+  private isAutoUpdateCapable(): boolean {
+    return this.deps.canAutoUpdate ? this.deps.canAutoUpdate() : false;
+  }
+
   async getState(): Promise<UpdateState> {
     const stored = await this.deps.storage.getUpdateData();
-    return toPublicUpdateState(this.deps.getCurrentVersion(), stored);
+    return toPublicUpdateState(this.deps.getCurrentVersion(), stored, this.isAutoUpdateCapable());
   }
 
   async check(opts: { force?: boolean } = {}): Promise<UpdateState> {
@@ -42,12 +47,13 @@ export class UpdateManager {
   private async doCheck(force: boolean): Promise<UpdateState> {
     const stored = await this.deps.storage.getUpdateData();
     const now = this.now();
+    const autoCapable = this.isAutoUpdateCapable();
     if (!force) {
       if (!stored.autoCheck) {
-        return toPublicUpdateState(this.deps.getCurrentVersion(), stored);
+        return toPublicUpdateState(this.deps.getCurrentVersion(), stored, autoCapable);
       }
       if (stored.checkedAt > 0 && now - stored.checkedAt < AUTO_CHECK_MIN_INTERVAL_MS) {
-        return toPublicUpdateState(this.deps.getCurrentVersion(), stored);
+        return toPublicUpdateState(this.deps.getCurrentVersion(), stored, autoCapable);
       }
     }
 
@@ -61,7 +67,7 @@ export class UpdateManager {
     if (res.status === 'not_modified') {
       const next = { ...stored, checkedAt: res.checkedAt, lastError: '' };
       await this.deps.storage.setUpdateData(next);
-      return toPublicUpdateState(this.deps.getCurrentVersion(), next);
+      return toPublicUpdateState(this.deps.getCurrentVersion(), next, autoCapable);
     }
 
     if (res.status === 'ok') {
@@ -77,26 +83,26 @@ export class UpdateManager {
         lastError: '',
       };
       await this.deps.storage.setUpdateData(next);
-      return toPublicUpdateState(this.deps.getCurrentVersion(), next);
+      return toPublicUpdateState(this.deps.getCurrentVersion(), next, autoCapable);
     }
 
     // Network/API error: preserve last known release info, record error without disrupting vault.
     const next = { ...stored, lastError: res.error };
     await this.deps.storage.setUpdateData(next);
-    return toPublicUpdateState(this.deps.getCurrentVersion(), next);
+    return toPublicUpdateState(this.deps.getCurrentVersion(), next, autoCapable);
   }
 
   async setAutoCheck(enabled: boolean): Promise<UpdateState> {
     const stored = await this.deps.storage.getUpdateData();
     const next = { ...stored, autoCheck: enabled };
     await this.deps.storage.setUpdateData(next);
-    return toPublicUpdateState(this.deps.getCurrentVersion(), next);
+    return toPublicUpdateState(this.deps.getCurrentVersion(), next, this.isAutoUpdateCapable());
   }
 
   async dismiss(version: string): Promise<UpdateState> {
     const stored = await this.deps.storage.getUpdateData();
     const next = { ...stored, dismissedVersion: normalizeVersion(version) };
     await this.deps.storage.setUpdateData(next);
-    return toPublicUpdateState(this.deps.getCurrentVersion(), next);
+    return toPublicUpdateState(this.deps.getCurrentVersion(), next, this.isAutoUpdateCapable());
   }
 }

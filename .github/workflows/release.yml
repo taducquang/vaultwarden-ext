@@ -31,6 +31,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run package
+        env:
+          CRX_PRIVATE_KEY_PEM: ${{ secrets.CRX_PRIVATE_KEY_PEM }}
       - run: npm test
 
       # Publishes a GitHub Release the first time a given package.json version is seen on main
@@ -52,9 +54,12 @@ jobs:
           fi
           gh release create "$TAG" \
             "dist/vaultwarden-ext-${TAG}-chrome.zip" \
+            "dist/vaultwarden-ext-${TAG}-chrome.crx" \
             "dist/vaultwarden-ext-${TAG}-firefox.zip" \
             "dist/vaultwarden-ext-${TAG}-firefox.xpi" \
+            dist/updates.xml \
             dist/updates.json \
+            scripts/install-helium-windows.ps1 \
             dist/SHA256SUMS.txt \
             --target "$GITHUB_SHA" \
             --title "$TAG" \

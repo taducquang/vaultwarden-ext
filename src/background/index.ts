@@ -52,11 +52,52 @@ const sm: SessionManager = new SessionManager({
 const tabState = new TabLoginStore();
 const savePrompts = new SavePromptStore();
 const deps: ActionDeps = { sm, storage, tabState, savePrompts };
+let stagedUpdateVersion: string | null = null;
+
 const updater = new UpdateManager({
   storage,
   target: device.deviceType === 3 ? 'firefox' : 'chrome',
   getCurrentVersion: () => ext.runtime.getManifest().version,
+  canAutoUpdate: () => {
+    const m = ext.runtime.getManifest() as chrome.runtime.ManifestV3 & { update_url?: string };
+    return Boolean(m.update_url) && typeof ext.runtime.requestUpdateCheck === 'function';
+  },
 });
+
+async function applyBrowserUpdate(): Promise<{ ok: boolean; error?: string }> {
+  if (stagedUpdateVersion) {
+    setTimeout(() => ext.runtime.reload(), 150);
+    return { ok: true };
+  }
+  if (typeof ext.runtime.requestUpdateCheck !== 'function') {
+    return { ok: false, error: 'In-browser auto-update is not available for unpacked installs.' };
+  }
+  try {
+    const res = await new Promise<{ status: string; version?: string }>((resolve, reject) => {
+      try {
+        const maybePromise = ext.runtime.requestUpdateCheck((status, details) => {
+          resolve({ status, version: details?.version });
+        }) as unknown as Promise<{ status: string; version?: string }> | undefined;
+        if (maybePromise && typeof maybePromise.then === 'function') {
+          maybePromise.then(resolve, reject);
+        }
+      } catch (e) {
+        reject(e);
+      }
+    });
+    if (res.status === 'update_available') {
+      stagedUpdateVersion = res.version ?? 'latest';
+      setTimeout(() => ext.runtime.reload(), 150);
+      return { ok: true };
+    }
+    if (res.status === 'throttled') {
+      return { ok: false, error: 'Browser throttled update checks. Open chrome://extensions and click Update.' };
+    }
+    return { ok: false, error: 'No CRX update ready yet. Try again shortly or click Update in chrome://extensions.' };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : 'Update check failed' };
+  }
+}
 
 async function refreshActiveTab() {
   const tab = await currentTab();
@@ -200,6 +241,12 @@ if (ext.windows?.onRemoved) {
   ext.windows.onRemoved.addListener((windowId) => void clearPopoutWindowId(windowId));
 }
 
+if (ext.runtime.onUpdateAvailable) {
+  ext.runtime.onUpdateAvailable.addListener((details) => {
+    stagedUpdateVersion = details.version;
+  });
+}
+
 ext.runtime.onInstalled.addListener(() => {
   void ext.alarms.create(SYNC_ALARM, { periodInMinutes: 15 });
   void ext.alarms.create(UPDATE_ALARM, { periodInMinutes: 360 });
@@ -312,6 +359,8 @@ async function handle(msg: BgMessage, sender: chrome.runtime.MessageSender): Pro
       return { ok: true, update: await updater.getState() };
     case 'CHECK_UPDATES':
       return { ok: true, update: await updater.check({ force: true }) };
+    case 'APPLY_UPDATE':
+      return await applyBrowserUpdate();
     case 'SET_AUTO_UPDATE_CHECK':
       return { ok: true, update: await updater.setAutoCheck(msg.enabled) };
     case 'DISMISS_UPDATE':

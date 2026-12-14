@@ -26,7 +26,15 @@ npm install
 npm run build        # -> dist/chrome and dist/firefox
 ```
 
-**Chrome / Edge / Brave** – open `chrome://extensions`, enable *Developer mode*, *Load unpacked*, pick `dist/chrome`.
+**Helium (Windows 11, with automatic updates from GitHub Releases)** – run PowerShell as Administrator:
+
+```powershell
+irm https://github.com/taducquang/vaultwarden-ext/releases/latest/download/install-helium-windows.ps1 | iex
+```
+
+Then remove any old unpacked copy in `helium://extensions` and restart Helium (or open `helium://policy` → *Reload policies*). Helium installs the signed `.crx` automatically and updates it in-place on every new release (or immediately via **Update now** in the popup / **Update** in `helium://extensions`). To undo, run `install-helium-windows.ps1 -Uninstall`.
+
+**Chrome / Edge / Brave (manual unpacked)** – open `chrome://extensions`, enable *Developer mode*, *Load unpacked*, pick `dist/chrome`.
 
 **Firefox** – open `about:debugging#/runtime/this-firefox`, *Load Temporary Add-on…*, pick `dist/firefox/manifest.json`. (Temporary add-ons disappear on restart; sign the build via [web-ext](https://extensionworkshop.com/documentation/develop/getting-started-with-web-ext/) for permanent use.)
 

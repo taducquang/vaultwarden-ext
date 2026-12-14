@@ -156,6 +156,7 @@ export interface UpdateState {
   currentVersion: string;
   latestVersion: string | null;
   updateAvailable: boolean;
+  canAutoUpdate: boolean;
   releaseUrl: string;
   downloadUrl: string;
   releaseNotes: string;
@@ -187,6 +188,7 @@ export type BgMessage =
   | { type: 'ACTION_ON_TAB'; action: ContentAction; loginId?: string; text?: string }
   | { type: 'GET_UPDATE_STATE' }
   | { type: 'CHECK_UPDATES' }
+  | { type: 'APPLY_UPDATE' }
   | { type: 'SET_AUTO_UPDATE_CHECK'; enabled: boolean }
   | { type: 'DISMISS_UPDATE'; version: string }
   | { type: 'CAPTURE_LOGIN'; url: string; title: string; username: string; password: string }
