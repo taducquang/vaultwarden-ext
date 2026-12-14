@@ -48,6 +48,7 @@ const K_DEVICE = 'deviceIdentifier';
 const K_SERVER = 'lastServerUrl';
 const K_EMAIL = 'lastEmail';
 const K_UPDATE = 'updateState';
+const K_NEVER_SAVE = 'neverSaveHosts';
 
 export const EMPTY_VAULT: VaultData = { logins: [], rawCiphers: {}, folders: [] };
 
@@ -109,5 +110,24 @@ export class Storage {
   }
   async setUpdateData(data: StoredUpdateData): Promise<void> {
     await this.kv.set(K_UPDATE, data);
+  }
+
+  async getNeverSaveHosts(): Promise<string[]> {
+    const raw = (await this.kv.get(K_NEVER_SAVE)) as string[] | undefined;
+    return Array.isArray(raw) ? raw : [];
+  }
+  async addNeverSaveHost(host: string): Promise<string[]> {
+    const normalized = host.trim().toLowerCase();
+    const list = await this.getNeverSaveHosts();
+    if (!normalized || list.includes(normalized)) return list;
+    const next = [...list, normalized].sort();
+    await this.kv.set(K_NEVER_SAVE, next);
+    return next;
+  }
+  async removeNeverSaveHost(host: string): Promise<string[]> {
+    const normalized = host.trim().toLowerCase();
+    const next = (await this.getNeverSaveHosts()).filter((h) => h !== normalized);
+    await this.kv.set(K_NEVER_SAVE, next);
+    return next;
   }
 }

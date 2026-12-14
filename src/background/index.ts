@@ -3,11 +3,19 @@ import { VaultAuthError, VaultTwoFactorRequiredError } from '../shared/api';
 import { api } from '../shared/api';
 import { ExtensionKvStore, Storage } from '../shared/storage';
 import { matchLogins } from '../shared/uriMatch';
-import type { BgMessage } from '../shared/types';
+import type { BgMessage, PendingSavePrompt } from '../shared/types';
 import { registerCommands } from './commands';
 import { rebuildContextMenu, registerContextMenuClicks } from './contextMenu';
+import { clearPopoutWindowId, openPopoutWindow } from './popout';
+import {
+  SAVE_NOTIF_PREFIX,
+  SavePromptStore,
+  clearSaveNotification,
+  evaluateCapturedLogin,
+  showSaveNotification,
+} from './savePrompt';
 import { SessionManager } from './sessionManager';
-import { refreshBadge, runAction, type ActionDeps } from './tabActions';
+import { flashBadge, refreshBadge, runAction, type ActionDeps } from './tabActions';
 import { TabLoginStore } from './tabState';
 import { UpdateManager } from './updateManager';
 
@@ -42,7 +50,8 @@ const sm: SessionManager = new SessionManager({
   },
 });
 const tabState = new TabLoginStore();
-const deps: ActionDeps = { sm, storage, tabState };
+const savePrompts = new SavePromptStore();
+const deps: ActionDeps = { sm, storage, tabState, savePrompts };
 const updater = new UpdateManager({
   storage,
   target: device.deviceType === 3 ? 'firefox' : 'chrome',
@@ -55,9 +64,141 @@ async function refreshActiveTab() {
   if (tab?.id) await refreshBadge(deps, tab.id, tab.url);
 }
 
+async function acceptPendingSave(
+  id: string,
+  overrides: { name?: string; username?: string; password?: string; url?: string } = {},
+) {
+  await sm.hydrate();
+  if (!sm.isUnlocked()) throw new Error('Vault is locked');
+  const pending = await savePrompts.getPending();
+  if (!pending || pending.id !== id) throw new Error('Save prompt expired');
+
+  const name = (overrides.name ?? pending.name).trim() || pending.host;
+  const username = (overrides.username ?? pending.username).trim();
+  const password = overrides.password ?? pending.password;
+  const url = (overrides.url ?? pending.url).trim();
+
+  let saved;
+  if (pending.mode === 'update' && pending.existingLoginId) {
+    const existing = sm.getLogins().find((l) => l.id === pending.existingLoginId);
+    if (existing) {
+      saved = await sm.saveLogin({
+        id: existing.id,
+        name: overrides.name !== undefined ? name : existing.name,
+        username: overrides.username !== undefined ? username : existing.username,
+        password,
+        totp: existing.totp,
+        notes: existing.notes,
+        uris: existing.uris,
+        folderId: existing.folderId,
+        favorite: existing.favorite,
+      });
+    }
+  }
+  if (!saved) {
+    saved = await sm.saveLogin({
+      name,
+      username,
+      password,
+      totp: '',
+      notes: '',
+      uris: url ? [{ uri: url, match: null }] : [],
+      folderId: null,
+      favorite: false,
+    });
+  }
+
+  await savePrompts.setPending(null);
+  await clearSaveNotification(pending.id);
+  const tab = await currentTab();
+  if (tab?.id) flashBadge(deps, { tabId: tab.id, url: tab.url ?? '' }, true);
+  return saved;
+}
+
+async function dismissPendingSave(id: string, neverForHost = false) {
+  const pending = await savePrompts.getPending();
+  if (pending && pending.id === id) {
+    if (neverForHost) await storage.addNeverSaveHost(pending.host);
+    await savePrompts.setPending(null);
+  }
+  await clearSaveNotification(id);
+  await refreshActiveTab();
+}
+
+async function handleCapturedLogin(
+  msg: Extract<BgMessage, { type: 'CAPTURE_LOGIN' }>,
+  sender: chrome.runtime.MessageSender,
+): Promise<PendingSavePrompt | null> {
+  await sm.hydrate();
+  if (!sm.isUnlocked()) return null;
+
+  let username = msg.username.trim();
+  if (!username && sender.tab?.id !== undefined) {
+    username = await savePrompts.getStepUsername(sender.tab.id, msg.url);
+  }
+
+  const neverHosts = await storage.getNeverSaveHosts();
+  const prompt = evaluateCapturedLogin(
+    { url: msg.url, title: msg.title, username, password: msg.password },
+    sm.getLogins(),
+    neverHosts,
+  );
+  if (!prompt) return null;
+
+  const prev = await savePrompts.getPending();
+  if (
+    prev &&
+    prev.host === prompt.host &&
+    prev.username.toLowerCase() === prompt.username.toLowerCase() &&
+    prev.password === prompt.password
+  ) {
+    return prev;
+  }
+  if (prev) await clearSaveNotification(prev.id);
+
+  await savePrompts.setPending(prompt);
+  await showSaveNotification(prompt);
+  const tabId = sender.tab?.id ?? (await currentTab())?.id;
+  if (tabId !== undefined) await refreshBadge(deps, tabId, sender.tab?.url ?? msg.url);
+  return prompt;
+}
+
 // ---- listener registration (must be synchronous at top level for MV3 wake-ups) ----
 registerContextMenuClicks(deps);
 registerCommands(deps);
+
+if (ext.notifications?.onButtonClicked) {
+  ext.notifications.onButtonClicked.addListener((notifId, btnIndex) => {
+    if (!notifId.startsWith(SAVE_NOTIF_PREFIX)) return;
+    const id = notifId.slice(SAVE_NOTIF_PREFIX.length);
+    void (async () => {
+      if (btnIndex === 0) {
+        try {
+          await acceptPendingSave(id);
+        } catch {
+          await openPopoutWindow('save');
+        }
+      } else {
+        await dismissPendingSave(id, false);
+      }
+    })();
+  });
+}
+
+if (ext.notifications?.onClicked) {
+  ext.notifications.onClicked.addListener((notifId) => {
+    if (!notifId.startsWith(SAVE_NOTIF_PREFIX)) return;
+    const id = notifId.slice(SAVE_NOTIF_PREFIX.length);
+    void (async () => {
+      await clearSaveNotification(id);
+      await openPopoutWindow('save');
+    })();
+  });
+}
+
+if (ext.windows?.onRemoved) {
+  ext.windows.onRemoved.addListener((windowId) => void clearPopoutWindowId(windowId));
+}
 
 ext.runtime.onInstalled.addListener(() => {
   void ext.alarms.create(SYNC_ALARM, { periodInMinutes: 15 });
@@ -97,7 +238,10 @@ ext.alarms.onAlarm.addListener((alarm) => {
 });
 
 ext.tabs.onActivated.addListener(() => void refreshActiveTab());
-ext.tabs.onRemoved.addListener((tabId) => void tabState.clearTab(tabId));
+ext.tabs.onRemoved.addListener((tabId) => {
+  void tabState.clearTab(tabId);
+  void savePrompts.clearTab(tabId);
+});
 ext.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (change.url || change.status === 'complete') {
     void (async () => {
@@ -113,7 +257,7 @@ function errorPayload(e: unknown) {
   return { ok: false, error: e instanceof Error ? e.message : String(e) };
 }
 
-async function handle(msg: BgMessage): Promise<unknown> {
+async function handle(msg: BgMessage, sender: chrome.runtime.MessageSender): Promise<unknown> {
   await sm.hydrate();
   switch (msg.type) {
     case 'GET_STATE':
@@ -125,7 +269,11 @@ async function handle(msg: BgMessage): Promise<unknown> {
       } catch (e) {
         return errorPayload(e);
       }
+    case 'SAVE_LOGIN_HINTS':
+      await storage.setLastLoginHints(msg.serverUrl.trim(), msg.email.trim());
+      return { ok: true };
     case 'LOGOUT':
+      await savePrompts.setPending(null);
       await sm.logout();
       return { ok: true, state: await sm.getPublicState() };
     case 'SYNC':
@@ -168,14 +316,39 @@ async function handle(msg: BgMessage): Promise<unknown> {
       return { ok: true, update: await updater.setAutoCheck(msg.enabled) };
     case 'DISMISS_UPDATE':
       return { ok: true, update: await updater.dismiss(msg.version) };
+    case 'CAPTURE_STEP_USERNAME':
+      if (sender.tab?.id !== undefined) {
+        await savePrompts.rememberStepUsername(sender.tab.id, msg.url, msg.username);
+      }
+      return { ok: true };
+    case 'CAPTURE_LOGIN':
+      await handleCapturedLogin(msg, sender);
+      return { ok: true };
+    case 'GET_PENDING_SAVE':
+      return { ok: true, pendingSave: await savePrompts.getPending() };
+    case 'ACCEPT_PENDING_SAVE':
+      try {
+        const login = await acceptPendingSave(msg.id, msg);
+        return { ok: true, login };
+      } catch (e) {
+        return errorPayload(e);
+      }
+    case 'DISMISS_PENDING_SAVE':
+      await dismissPendingSave(msg.id, !!msg.neverForHost);
+      return { ok: true };
+    case 'GET_NEVER_SAVE_HOSTS':
+      return { ok: true, neverSaveHosts: await storage.getNeverSaveHosts() };
+    case 'REMOVE_NEVER_SAVE_HOST':
+      return { ok: true, neverSaveHosts: await storage.removeNeverSaveHost(msg.host) };
+    case 'OPEN_POPOUT':
+      return { ok: await openPopoutWindow(msg.view ?? 'login') };
   }
 }
 
-ext.runtime.onMessage.addListener((raw: unknown, _sender, sendResponse) => {
+ext.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
   const msg = raw as BgMessage;
   if (!msg || typeof (msg as { type?: unknown }).type !== 'string') return false;
-  // Content-script messages never use these types, so only handle known popup RPCs.
-  handle(msg).then(sendResponse, (e) => sendResponse(errorPayload(e)));
+  handle(msg, sender).then(sendResponse, (e) => sendResponse(errorPayload(e)));
   return true;
 });
 

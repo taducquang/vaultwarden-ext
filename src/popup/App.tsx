@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { PublicState } from '../background/sessionManager';
 import { ext } from '../shared/browser';
-import type { DecryptedFolder, DecryptedLogin, UpdateState } from '../shared/types';
+import type { DecryptedFolder, DecryptedLogin, PendingSavePrompt, UpdateState } from '../shared/types';
 import { GeneratorView } from './GeneratorView';
 import { ItemEditor } from './ItemEditor';
 import { LoginView } from './LoginView';
+import { SavePromptCard } from './SavePromptCard';
 import { SettingsView } from './SettingsView';
 import { VaultList } from './VaultList';
 import { activeTabUrl, rpc } from './rpc';
@@ -12,14 +13,24 @@ import { activeTabUrl, rpc } from './rpc';
 type Tab = 'vault' | 'generator' | 'settings';
 type Editing = { login: DecryptedLogin | null } | null;
 
+const params = new URLSearchParams(window.location.search);
+const IS_STANDALONE = params.get('window') === '1';
+const INITIAL_VIEW = params.get('view') ?? '';
+
 export function App() {
   const [state, setState] = useState<PublicState | null>(null);
   const [update, setUpdate] = useState<UpdateState | null>(null);
+  const [pendingSave, setPendingSave] = useState<PendingSavePrompt | null>(null);
   const [tab, setTab] = useState<Tab>('vault');
   const [logins, setLogins] = useState<DecryptedLogin[]>([]);
   const [folders, setFolders] = useState<DecryptedFolder[]>([]);
   const [url, setUrl] = useState('');
   const [editing, setEditing] = useState<Editing>(null);
+  const [poppingOut, setPoppingOut] = useState(false);
+
+  useEffect(() => {
+    if (IS_STANDALONE) document.documentElement.classList.add('standalone');
+  }, []);
 
   const loadVault = useCallback(async () => {
     const r = await rpc({ type: 'GET_VAULT' });
@@ -30,12 +41,17 @@ export function App() {
   }, []);
 
   const refresh = useCallback(async () => {
-    const [r, u] = await Promise.all([rpc({ type: 'GET_STATE' }), rpc({ type: 'GET_UPDATE_STATE' })]);
+    const [r, u, p] = await Promise.all([
+      rpc({ type: 'GET_STATE' }),
+      rpc({ type: 'GET_UPDATE_STATE' }),
+      rpc({ type: 'GET_PENDING_SAVE' }),
+    ]);
     if (r.state) {
       setState(r.state);
       if (r.state.status === 'unlocked') await loadVault();
     }
     if (u.update) setUpdate(u.update);
+    if (p.ok) setPendingSave(p.pendingSave ?? null);
   }, [loadVault]);
 
   useEffect(() => {
@@ -43,15 +59,48 @@ export function App() {
     void activeTabUrl().then(setUrl);
   }, [refresh]);
 
-  if (!state) return <div className="empty">Loading…</div>;
+  const openPopout = useCallback(async (view: 'login' | 'save' | 'vault') => {
+    setPoppingOut(true);
+    const r = await rpc({ type: 'OPEN_POPOUT', view });
+    if (r.ok) {
+      window.close();
+    } else {
+      setPoppingOut(false);
+    }
+  }, []);
+
+  // Automatically open sign-in in a persistent standalone window so clicking outside
+  // or switching apps to copy Server URL / email / master password never closes it.
+  useEffect(() => {
+    if (!IS_STANDALONE && state && state.status !== 'unlocked' && !poppingOut) {
+      void openPopout('login');
+    }
+  }, [state, poppingOut, openPopout]);
+
+  if (!state || poppingOut) return <div className="empty">Loading…</div>;
 
   if (state.status !== 'unlocked') {
     return (
       <LoginView
         state={state}
+        standalone={IS_STANDALONE}
+        onPopout={() => void openPopout('login')}
         onDone={(s) => {
           setState(s);
           void loadVault();
+        }}
+      />
+    );
+  }
+
+  if (IS_STANDALONE && INITIAL_VIEW === 'save' && pendingSave) {
+    return (
+      <SavePromptCard
+        prompt={pendingSave}
+        standalone
+        onDone={() => {
+          setPendingSave(null);
+          window.close();
         }}
       />
     );
@@ -89,6 +138,15 @@ export function App() {
           Vaultwarden
         </div>
         <span style={{ color: 'var(--muted)', fontSize: 12 }}>{state.email}</span>
+        {!IS_STANDALONE && (
+          <button
+            className="icon"
+            title="Open in persistent window"
+            onClick={() => void openPopout('vault')}
+          >
+            ↗
+          </button>
+        )}
       </div>
       <div className="tabs">
         {(['vault', 'generator', 'settings'] as Tab[]).map((t) => (
@@ -98,6 +156,15 @@ export function App() {
           </button>
         ))}
       </div>
+      {pendingSave && (
+        <SavePromptCard
+          prompt={pendingSave}
+          onDone={async (saved) => {
+            setPendingSave(null);
+            if (saved) await loadVault();
+          }}
+        />
+      )}
       {showUpdateBanner && update && (
         <div className="update-bar">
           <span className="update-text">Update v{update.latestVersion} available</span>

@@ -1,6 +1,7 @@
 import { ext } from '../shared/browser';
 import { matchLogins } from '../shared/uriMatch';
 import type { ContentAction } from '../shared/types';
+import { openPopoutWindow } from './popout';
 import { runAction, type ActionDeps } from './tabActions';
 
 const ROOT = 'vw-root';
@@ -82,11 +83,7 @@ export function registerContextMenuClicks(deps: ActionDeps) {
     const [, action, loginId] = id.split(SEP);
     void (async () => {
       if (action === 'OPEN') {
-        try {
-          await ext.action.openPopup();
-        } catch {
-          /* ignore */
-        }
+        await openPopoutWindow('login');
         return;
       }
       if (action === 'SYNC') {

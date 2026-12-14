@@ -23,6 +23,7 @@ export function SettingsView({
   onUpdateChange: (u: UpdateState) => void;
 }) {
   const [cmds, setCmds] = useState<Array<{ name: string; shortcut: string }>>([]);
+  const [neverHosts, setNeverHosts] = useState<string[]>([]);
   const [msg, setMsg] = useState('');
   const [checking, setChecking] = useState(false);
 
@@ -34,8 +35,15 @@ export function SettingsView({
       } catch {
         /* commands API unavailable */
       }
+      const nh = await rpc({ type: 'GET_NEVER_SAVE_HOSTS' });
+      if (nh.ok && nh.neverSaveHosts) setNeverHosts(nh.neverSaveHosts);
     })();
   }, []);
+
+  const removeNeverHost = async (host: string) => {
+    const r = await rpc({ type: 'REMOVE_NEVER_SAVE_HOST', host });
+    if (r.ok && r.neverSaveHosts) setNeverHosts(r.neverSaveHosts);
+  };
 
   const sync = async () => {
     const r = await rpc({ type: 'SYNC' });
@@ -151,6 +159,20 @@ export function SettingsView({
           Nothing is ever injected into web pages – no icons, no overlays.
         </div>
       </div>
+
+      {neverHosts.length > 0 && (
+        <div className="card">
+          <h3>Never-save sites</h3>
+          {neverHosts.map((host) => (
+            <div className="kv" key={host} style={{ alignItems: 'center' }}>
+              <span>{host}</span>
+              <button className="icon" title={`Allow save prompts for ${host} again`} onClick={() => void removeNeverHost(host)}>
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

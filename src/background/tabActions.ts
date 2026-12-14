@@ -5,6 +5,8 @@ import { generateTotp } from '../shared/totp';
 import type { ContentAction, ContentMessage, ContentResult, DecryptedLogin } from '../shared/types';
 import type { SessionManager } from './sessionManager';
 import type { Storage } from '../shared/storage';
+import { openPopoutWindow } from './popout';
+import type { SavePromptStore } from './savePrompt';
 import { resolveAutofillLogin, resolveTotpLogin, stepFromFilled, type TabLoginStore } from './tabState';
 
 export interface TabTarget {
@@ -17,6 +19,7 @@ export interface ActionDeps {
   sm: SessionManager;
   storage: Storage;
   tabState: TabLoginStore;
+  savePrompts?: SavePromptStore;
 }
 
 const BADGE_GREEN = '#2e9e5b';
@@ -50,12 +53,17 @@ async function setBadge(tabId: number, text: string, color: string) {
   }
 }
 
-/** Show the number of matching logins (or a lock hint) on the toolbar icon. */
+/** Show the number of matching logins (or a pending save '+' / lock hint) on the toolbar icon. */
 export async function refreshBadge(deps: ActionDeps, tabId: number, url: string | undefined) {
   await deps.sm.hydrate();
   if (!deps.sm.isUnlocked()) {
     const state = await deps.sm.getPublicState();
     await setBadge(tabId, state.status === 'logged_out' ? '' : '!', BADGE_ORANGE);
+    return;
+  }
+  const pending = deps.savePrompts ? await deps.savePrompts.getPending() : null;
+  if (pending) {
+    await setBadge(tabId, '+', BADGE_GREEN);
     return;
   }
   const n = url ? matchLogins(deps.sm.getLogins(), url).length : 0;
@@ -68,6 +76,7 @@ export function flashBadge(deps: ActionDeps, target: TabTarget, ok: boolean) {
 }
 
 async function openPopupFallback() {
+  if (await openPopoutWindow('login')) return;
   try {
     await ext.action.openPopup();
   } catch {

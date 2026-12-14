@@ -118,7 +118,7 @@ export function isUsernameField(input: HTMLInputElement): boolean {
   return /(user|login|email|e-mail|account|identifier|phone|mobile|signin|sign-in)/.test(h);
 }
 
-export function findLoginFields(root: Document | ShadowRoot = document): LoginFields {
+export function findLoginFields(root: Document | ShadowRoot | Element = document): LoginFields {
   const all: HTMLInputElement[] = [];
   collectInputs(root, all);
   const visible = all.filter((i) => !i.disabled && !i.readOnly && i.type !== 'hidden' && isVisible(i));
@@ -269,6 +269,50 @@ export function inspectLoginContext(candidateUsernames: string[], root: Document
     hasOtp: !!f.otp,
     matchedUsername,
   };
+}
+
+/**
+ * Extracts credentials from a submitted form or page (read-only, zero DOM mutation).
+ * Handles classic login forms, signup forms (2 matching passwords), change-password forms
+ * (current + 2 matching new passwords), and Step-1 username-only pages (password = '').
+ */
+export function extractSubmittedCredentials(
+  scope: Document | ShadowRoot | Element = document,
+): { username: string; password: string } | null {
+  const all: HTMLInputElement[] = [];
+  collectInputs(scope, all);
+  const visible = all.filter((i) => !i.disabled && i.type !== 'hidden' && isVisible(i));
+  const pwInputs = visible.filter((i) => i.type === 'password' || isPasswordField(i));
+
+  let password = '';
+  if (pwInputs.length === 1) {
+    password = pwInputs[0].value;
+  } else if (pwInputs.length === 2) {
+    if (!pwInputs[0].value || pwInputs[0].value !== pwInputs[1].value) return null;
+    password = pwInputs[0].value;
+  } else if (pwInputs.length >= 3) {
+    if (!pwInputs[1].value || pwInputs[1].value !== pwInputs[2].value) return null;
+    password = pwInputs[1].value;
+  }
+
+  const fields = findLoginFields(scope);
+  let username = fields.username?.value.trim() ?? '';
+  if (!username && password) {
+    // Check readonly / hidden / sr-only username inputs in the same form/scope (e.g. Step 2 pages)
+    const fallback = all.find(
+      (i) =>
+        i.type !== 'password' &&
+        !isPasswordField(i) &&
+        !isOtpField(i) &&
+        i.value.trim().length > 0 &&
+        (i.type === 'email' ||
+          /(user|login|email|e-mail|account|identifier|phone|mobile)/.test(haystack(i))),
+    );
+    if (fallback) username = fallback.value.trim();
+  }
+
+  if (!password && !username) return null;
+  return { username, password };
 }
 
 export function setInputValue(input: HTMLInputElement | HTMLTextAreaElement, value: string): void {

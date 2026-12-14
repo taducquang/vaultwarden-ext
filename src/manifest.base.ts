@@ -21,7 +21,7 @@ export function buildManifest(target: Target, version: string): Record<string, u
         32: 'icons/icon32.png',
       },
     },
-    permissions: ['storage', 'activeTab', 'contextMenus', 'scripting', 'alarms', 'clipboardWrite'],
+    permissions: ['storage', 'activeTab', 'contextMenus', 'scripting', 'alarms', 'clipboardWrite', 'notifications'],
     host_permissions: ['http://*/*', 'https://*/*'],
     content_scripts: [
       {

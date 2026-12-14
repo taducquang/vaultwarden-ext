@@ -1,0 +1,133 @@
+import { describe, expect, it } from 'vitest';
+import { SavePromptStore, evaluateCapturedLogin } from '../src/background/savePrompt';
+import { MemoryKvStore, Storage } from '../src/shared/storage';
+import type { DecryptedLogin } from '../src/shared/types';
+
+const login = (id: string, uri: string, username: string, password: string): DecryptedLogin => ({
+  id,
+  name: id,
+  username,
+  password,
+  totp: '',
+  notes: '',
+  uris: [{ uri, match: null }],
+  folderId: null,
+  organizationId: null,
+  favorite: false,
+});
+
+describe('evaluateCapturedLogin', () => {
+  const existing = [
+    login('proxyisp', 'https://proxyisp.net/vi/login', 'alice@example.com', 'old-pass'),
+    login('other', 'https://other.org/', 'bob@example.com', 'bob-pass'),
+  ];
+
+  it('creates a save prompt for a new account on proxyisp.net/vi/login and strips query params', () => {
+    const prompt = evaluateCapturedLogin(
+      {
+        url: 'https://proxyisp.net/vi/login?next=/dashboard&token=secret',
+        username: 'newuser@example.com',
+        password: 'fresh-password',
+      },
+      existing,
+      [],
+      1000,
+      'p1',
+    );
+    expect(prompt).toEqual({
+      id: 'p1',
+      mode: 'create',
+      name: 'proxyisp.net',
+      host: 'proxyisp.net',
+      url: 'https://proxyisp.net/vi/login',
+      username: 'newuser@example.com',
+      password: 'fresh-password',
+      at: 1000,
+    });
+  });
+
+  it('does not prompt when the exact username and password are already saved', () => {
+    const prompt = evaluateCapturedLogin(
+      {
+        url: 'https://proxyisp.net/vi/login',
+        username: 'ALICE@EXAMPLE.COM',
+        password: 'old-pass',
+      },
+      existing,
+      [],
+    );
+    expect(prompt).toBeNull();
+  });
+
+  it('offers an update prompt when an existing account logs in with a new password', () => {
+    const prompt = evaluateCapturedLogin(
+      {
+        url: 'https://proxyisp.net/vi/login',
+        username: 'alice@example.com',
+        password: 'new-rotated-password',
+      },
+      existing,
+      [],
+      2000,
+      'p2',
+    );
+    expect(prompt).toMatchObject({
+      id: 'p2',
+      mode: 'update',
+      existingLoginId: 'proxyisp',
+      name: 'proxyisp',
+      username: 'alice@example.com',
+      password: 'new-rotated-password',
+    });
+  });
+
+  it('respects never-save hosts, empty passwords, and non-web URLs', () => {
+    expect(
+      evaluateCapturedLogin(
+        { url: 'https://proxyisp.net/vi/login', username: 'u', password: 'p' },
+        [],
+        ['proxyisp.net'],
+      ),
+    ).toBeNull();
+    expect(
+      evaluateCapturedLogin({ url: 'https://proxyisp.net/vi/login', username: 'u', password: '' }, [], []),
+    ).toBeNull();
+    expect(
+      evaluateCapturedLogin({ url: 'chrome://extensions', username: 'u', password: 'p' }, [], []),
+    ).toBeNull();
+  });
+});
+
+describe('SavePromptStore & never-save storage', () => {
+  it('stores pending prompt with TTL and remembers Step-1 usernames per tab/origin', async () => {
+    const store = new SavePromptStore();
+    const t0 = 50_000;
+    await store.rememberStepUsername(7, 'https://vw.xn--yia.net/#/login', 'alice@example.com', t0);
+    expect(await store.getStepUsername(7, 'https://vw.xn--yia.net/#/password', t0 + 5_000)).toBe('alice@example.com');
+    expect(await store.getStepUsername(8, 'https://vw.xn--yia.net/#/password', t0 + 5_000)).toBe('');
+    expect(await store.getStepUsername(7, 'https://vw.xn--yia.net/#/password', t0 + 11 * 60 * 1000)).toBe('');
+
+    const prompt = evaluateCapturedLogin(
+      { url: 'https://proxyisp.net/vi/login', username: 'me@x.io', password: 'pw' },
+      [],
+      [],
+      t0,
+      'p3',
+    )!;
+    await store.setPending(prompt);
+    expect((await store.getPending(t0 + 1000))?.id).toBe('p3');
+    expect(await store.getPending(t0 + 11 * 60 * 1000)).toBeNull();
+
+    await store.clearTab(7);
+    expect(await store.getStepUsername(7, 'https://vw.xn--yia.net/', t0 + 1000)).toBe('');
+  });
+
+  it('adds and removes never-save hosts cleanly', async () => {
+    const storage = new Storage(new MemoryKvStore());
+    expect(await storage.getNeverSaveHosts()).toEqual([]);
+    expect(await storage.addNeverSaveHost('ProxyISP.net')).toEqual(['proxyisp.net']);
+    expect(await storage.addNeverSaveHost('proxyisp.net')).toEqual(['proxyisp.net']);
+    expect(await storage.addNeverSaveHost('a.example.com')).toEqual(['a.example.com', 'proxyisp.net']);
+    expect(await storage.removeNeverSaveHost('proxyisp.net')).toEqual(['a.example.com']);
+  });
+});

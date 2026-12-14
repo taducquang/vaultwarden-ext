@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   autofillLogin,
   copyToClipboard,
+  extractSubmittedCredentials,
   fillField,
   findLoginFields,
   inspectLoginContext,
@@ -189,6 +190,29 @@ describe('inspectLoginContext (read-only Step 2 username matching)', () => {
     `);
     const ctx = inspectLoginContext(['alice@example.com', 'bob@example.com']);
     expect(ctx.matchedUsername).toBeNull();
+  });
+});
+
+describe('extractSubmittedCredentials (passive login capture)', () => {
+  it('captures email + password from a standard login form', () => {
+    html('<form id="f"><input type="email" name="email" value="me@proxyisp.net"><input type="password" name="password" value="s3cret!"></form>');
+    expect(extractSubmittedCredentials($('#f'))).toEqual({ username: 'me@proxyisp.net', password: 's3cret!' });
+  });
+
+  it('handles signup forms (2 matching passwords) and ignores mismatched confirmations', () => {
+    html('<form id="f"><input type="email" value="new@x.io"><input type="password" value="pw1"><input type="password" value="pw1"></form>');
+    expect(extractSubmittedCredentials($('#f'))).toEqual({ username: 'new@x.io', password: 'pw1' });
+
+    html('<form id="f"><input type="email" value="new@x.io"><input type="password" value="pw1"><input type="password" value="pw2"></form>');
+    expect(extractSubmittedCredentials($('#f'))).toBeNull();
+  });
+
+  it('captures Step 1 username-only submissions and Step 2 hidden-username + password submissions', () => {
+    html('<form id="s1"><input type="email" name="identifier" value="step1@x.io"></form>');
+    expect(extractSubmittedCredentials($('#s1'))).toEqual({ username: 'step1@x.io', password: '' });
+
+    html('<form id="s2"><input type="hidden" name="username" value="step1@x.io"><input type="password" value="my-pw"></form>');
+    expect(extractSubmittedCredentials($('#s2'))).toEqual({ username: 'step1@x.io', password: 'my-pw' });
   });
 });
 

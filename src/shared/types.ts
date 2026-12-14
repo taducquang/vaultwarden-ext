@@ -140,6 +140,18 @@ export interface LoginInput {
   favorite: boolean;
 }
 
+export interface PendingSavePrompt {
+  id: string;
+  mode: 'create' | 'update';
+  existingLoginId?: string;
+  name: string;
+  host: string;
+  url: string;
+  username: string;
+  password: string;
+  at: number;
+}
+
 export interface UpdateState {
   currentVersion: string;
   latestVersion: string | null;
@@ -154,7 +166,7 @@ export interface UpdateState {
   lastError: string;
 }
 
-/** Messages popup -> background */
+/** Messages popup/content -> background */
 export type BgMessage =
   | { type: 'GET_STATE' }
   | {
@@ -165,6 +177,7 @@ export type BgMessage =
       twoFactorCode?: string;
       twoFactorProvider?: number;
     }
+  | { type: 'SAVE_LOGIN_HINTS'; serverUrl: string; email: string }
   | { type: 'LOGOUT' }
   | { type: 'SYNC' }
   | { type: 'SAVE_LOGIN'; input: LoginInput }
@@ -175,7 +188,22 @@ export type BgMessage =
   | { type: 'GET_UPDATE_STATE' }
   | { type: 'CHECK_UPDATES' }
   | { type: 'SET_AUTO_UPDATE_CHECK'; enabled: boolean }
-  | { type: 'DISMISS_UPDATE'; version: string };
+  | { type: 'DISMISS_UPDATE'; version: string }
+  | { type: 'CAPTURE_LOGIN'; url: string; title: string; username: string; password: string }
+  | { type: 'CAPTURE_STEP_USERNAME'; url: string; username: string }
+  | { type: 'GET_PENDING_SAVE' }
+  | {
+      type: 'ACCEPT_PENDING_SAVE';
+      id: string;
+      name?: string;
+      username?: string;
+      password?: string;
+      url?: string;
+    }
+  | { type: 'DISMISS_PENDING_SAVE'; id: string; neverForHost?: boolean }
+  | { type: 'GET_NEVER_SAVE_HOSTS' }
+  | { type: 'REMOVE_NEVER_SAVE_HOST'; host: string }
+  | { type: 'OPEN_POPOUT'; view?: 'login' | 'save' | 'vault' };
 
 export type ContentAction =
   | 'AUTOFILL_LOGIN'
