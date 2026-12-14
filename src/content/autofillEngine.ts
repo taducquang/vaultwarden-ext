@@ -3,6 +3,8 @@
  * inserts elements into the page (no icons, overlays, popovers).
  */
 
+import type { LoginContext } from '../shared/types';
+
 export interface LoginFields {
   username: HTMLInputElement | null;
   password: HTMLInputElement | null;
@@ -10,6 +12,8 @@ export interface LoginFields {
 }
 
 const TEXT_TYPES = new Set(['text', 'email', 'tel', 'search', 'url', 'number', '']);
+const USERNAME_FALLBACK_TYPES = new Set(['text', 'email', 'tel', '']);
+const SKIP_TEXT_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
 
 function collectInputs(root: Document | ShadowRoot | Element, out: HTMLInputElement[]) {
   const inputs = root.querySelectorAll('input');
@@ -22,17 +26,30 @@ function collectInputs(root: Document | ShadowRoot | Element, out: HTMLInputElem
 }
 
 export function isVisible(el: HTMLElement): boolean {
-  if (el.hidden) return false;
+  if (!el.isConnected) return false;
+  if (el.hidden || el.closest('[hidden]')) return false;
   const doc = el.ownerDocument;
   const view = doc.defaultView;
   if (view) {
     const cs = view.getComputedStyle(el);
-    if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return false;
+    if (cs.opacity === '0') return false;
+    // Catch sr-only / visually-hidden inputs (e.g. Vaultwarden/Tailwind tw-sr-only, Bootstrap visually-hidden)
+    if (/^rect\(0(?:px)?[,\s]+0(?:px)?[,\s]+0(?:px)?[,\s]+0(?:px)?\)$/.test(cs.clip) || cs.clipPath === 'inset(50%)') {
+      return false;
+    }
+    if (cs.width === '1px' && cs.height === '1px' && cs.overflow === 'hidden') return false;
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      const pcs = view.getComputedStyle(p);
+      if (pcs.display === 'none' || pcs.visibility === 'hidden' || pcs.visibility === 'collapse' || pcs.opacity === '0') {
+        return false;
+      }
+    }
   }
   // jsdom has no layout engine (everything is zero-sized), so skip the size check there.
   if (/jsdom/i.test(view?.navigator.userAgent ?? '')) return true;
   const rect = el.getBoundingClientRect();
-  return rect.width > 0 || rect.height > 0;
+  return rect.width > 1 && rect.height > 1;
 }
 
 function labelText(input: HTMLInputElement): string {
@@ -63,6 +80,13 @@ function haystack(input: HTMLInputElement): string {
     .toLowerCase();
 }
 
+function isSearchField(input: HTMLInputElement): boolean {
+  const ac = (input.getAttribute('autocomplete') ?? '').toLowerCase();
+  if (ac.includes('username') || ac === 'email') return false;
+  if (input.type === 'search') return true;
+  return /\b(search|query|filter)\b/.test(haystack(input));
+}
+
 export function isOtpField(input: HTMLInputElement): boolean {
   const ac = (input.getAttribute('autocomplete') ?? '').toLowerCase();
   if (ac.includes('one-time-code')) return true;
@@ -74,9 +98,19 @@ export function isOtpField(input: HTMLInputElement): boolean {
   return false;
 }
 
+export function isPasswordField(input: HTMLInputElement): boolean {
+  if (input.type === 'password') return true;
+  if (!TEXT_TYPES.has(input.type)) return false;
+  if (isOtpField(input) || isSearchField(input)) return false;
+  const ac = (input.getAttribute('autocomplete') ?? '').toLowerCase();
+  if (ac.includes('current-password') || ac.includes('new-password')) return true;
+  const h = haystack(input);
+  return /(passw|passcode|master.?pass|pwd)/.test(h) && !/(hint|forgot|passkey|username|email)/.test(h);
+}
+
 export function isUsernameField(input: HTMLInputElement): boolean {
   if (!TEXT_TYPES.has(input.type)) return false;
-  if (isOtpField(input)) return false;
+  if (isOtpField(input) || isPasswordField(input) || isSearchField(input)) return false;
   const ac = (input.getAttribute('autocomplete') ?? '').toLowerCase();
   if (ac.includes('username') || ac === 'email') return true;
   if (input.type === 'email') return true;
@@ -89,28 +123,152 @@ export function findLoginFields(root: Document | ShadowRoot = document): LoginFi
   collectInputs(root, all);
   const visible = all.filter((i) => !i.disabled && !i.readOnly && i.type !== 'hidden' && isVisible(i));
 
-  const password = visible.find((i) => i.type === 'password') ?? null;
+  const password = visible.find((i) => i.type === 'password') ?? visible.find((i) => isPasswordField(i)) ?? null;
   const otp = visible.find((i) => i !== password && isOtpField(i)) ?? null;
 
   let username: HTMLInputElement | null = null;
-  const candidates = visible.filter((i) => i !== password && i !== otp);
+  const candidates = visible.filter((i) => i !== password && i !== otp && !isSearchField(i));
   if (password) {
-    // prefer the closest preceding text-like input in DOM order
+    // Scope to the same form as the password input (or unowned inputs if password has no form)
+    // so a Step-2 password page never grabs a navbar search box or another form's input.
+    const scoped = candidates.filter((c) => c.form === password.form);
     const idx = visible.indexOf(password);
     for (let i = idx - 1; i >= 0; i--) {
-      if (candidates.includes(visible[i]) && TEXT_TYPES.has(visible[i].type)) {
-        username = visible[i];
+      const el = visible[i];
+      if (scoped.includes(el) && (isUsernameField(el) || USERNAME_FALLBACK_TYPES.has(el.type))) {
+        username = el;
         break;
       }
     }
-  }
-  if (!username) username = candidates.find((i) => isUsernameField(i)) ?? null;
-  if (!username && !password) {
-    // Single-step identifier page with an unlabeled text field
-    const textOnly = candidates.filter((i) => TEXT_TYPES.has(i.type));
-    if (textOnly.length === 1 && !otp) username = textOnly[0];
+    if (!username) username = scoped.find((i) => isUsernameField(i)) ?? null;
+  } else {
+    username = candidates.find((i) => isUsernameField(i)) ?? null;
+    if (!username) {
+      // Single-step identifier page with an unlabeled text field
+      const textOnly = candidates.filter((i) => USERNAME_FALLBACK_TYPES.has(i.type));
+      if (textOnly.length === 1 && !otp) username = textOnly[0];
+    }
   }
   return { username, password, otp };
+}
+
+function collectVisibleTextSegments(node: Node, out: string[]): void {
+  if (node.nodeType === 3 /* TEXT_NODE */) {
+    const t = node.textContent?.trim();
+    if (t) out.push(t);
+    return;
+  }
+  if (node.nodeType !== 1 /* ELEMENT_NODE */ && node.nodeType !== 11 /* DOCUMENT_FRAGMENT_NODE */) return;
+  if (node.nodeType === 1) {
+    const el = node as HTMLElement;
+    if (SKIP_TEXT_TAGS.has(el.tagName)) return;
+    if (el.hidden) return;
+    const view = el.ownerDocument?.defaultView;
+    if (view) {
+      const cs = view.getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') return;
+    }
+    const sr = el.shadowRoot;
+    if (sr) collectVisibleTextSegments(sr, out);
+  }
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    collectVisibleTextSegments(child, out);
+  }
+}
+
+function containsEmailToken(haystackLower: string, emailLower: string): boolean {
+  let pos = 0;
+  while ((pos = haystackLower.indexOf(emailLower, pos)) !== -1) {
+    const before = pos > 0 ? haystackLower[pos - 1] : '';
+    const after = pos + emailLower.length < haystackLower.length ? haystackLower[pos + emailLower.length] : '';
+    const afterNext = pos + emailLower.length + 1 < haystackLower.length ? haystackLower[pos + emailLower.length + 1] : '';
+    const badBefore = before !== '' && /[a-z0-9._%+-]/.test(before);
+    const badAfter =
+      after !== '' &&
+      (/[a-z0-9_%+-]/.test(after) || (after === '.' && afterNext !== '' && /[a-z0-9]/.test(afterNext)));
+    if (!badBefore && !badAfter) return true;
+    pos += emailLower.length;
+  }
+  return false;
+}
+
+function matchUsernameInInputs(inputs: HTMLInputElement[], byLower: Map<string, string>): string | null {
+  const found = new Set<string>();
+  for (const input of inputs) {
+    if (input.type === 'password') continue;
+    const v = input.value.trim().toLowerCase();
+    const hit = v ? byLower.get(v) : undefined;
+    if (hit) found.add(hit);
+  }
+  return found.size === 1 ? [...found][0] : null;
+}
+
+function matchUsernameInScopeText(scope: Element | ShadowRoot | null, byLower: Map<string, string>): string | null {
+  if (!scope) return null;
+  const segments: string[] = [];
+  collectVisibleTextSegments(scope, segments);
+  if (segments.length === 0) return null;
+  const joinedLower = segments.join(' ').toLowerCase();
+  const segmentSet = new Set(segments.map((s) => s.toLowerCase()));
+  const found = new Set<string>();
+  for (const [lower, orig] of byLower) {
+    if (lower.includes('@')) {
+      if (containsEmailToken(joinedLower, lower)) found.add(orig);
+    } else if (lower.length >= 3 && segmentSet.has(lower)) {
+      found.add(orig);
+    }
+  }
+  return found.size === 1 ? [...found][0] : null;
+}
+
+/**
+ * Pure read-only inspection of the current page's login form state.
+ * Detects which fields exist and whether a candidate username is already present
+ * (e.g. typed by the user, stored in a hidden/readonly Step-2 input, or displayed
+ * as "Logging in as user@example.com" on Vaultwarden / Google / Microsoft Step 2).
+ */
+export function inspectLoginContext(candidateUsernames: string[], root: Document | ShadowRoot = document): LoginContext {
+  const f = findLoginFields(root);
+  const byLower = new Map<string, string>();
+  for (const raw of candidateUsernames) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    if (!byLower.has(lower)) byLower.set(lower, trimmed);
+  }
+
+  let matchedUsername: string | null = null;
+  if (byLower.size > 0) {
+    // 1. Visible editable username input already has a candidate value
+    const visibleVal = f.username?.value.trim().toLowerCase();
+    if (visibleVal && byLower.has(visibleVal)) {
+      matchedUsername = byLower.get(visibleVal)!;
+    }
+
+    // 2. Hidden / readonly / disabled / sr-only input (e.g. Step 2 forms keeping the username)
+    if (!matchedUsername) {
+      const all: HTMLInputElement[] = [];
+      collectInputs(root, all);
+      const formInputs = f.password?.form ? all.filter((i) => i.form === f.password!.form) : [];
+      matchedUsername =
+        (formInputs.length > 0 ? matchUsernameInInputs(formInputs, byLower) : null) ??
+        matchUsernameInInputs(all, byLower);
+    }
+
+    // 3. Password-only Step 2 displaying the account identifier in page text (e.g. Vaultwarden)
+    if (!matchedUsername && f.password && !f.username) {
+      matchedUsername =
+        matchUsernameInScopeText(f.password.form, byLower) ??
+        matchUsernameInScopeText(root instanceof Document ? root.body : root, byLower);
+    }
+  }
+
+  return {
+    hasUsername: !!f.username,
+    hasPassword: !!f.password,
+    hasOtp: !!f.otp,
+    matchedUsername,
+  };
 }
 
 export function setInputValue(input: HTMLInputElement | HTMLTextAreaElement, value: string): void {
@@ -128,13 +286,19 @@ export function setInputValue(input: HTMLInputElement | HTMLTextAreaElement, val
 }
 
 export function isEditable(el: Element | null | undefined): el is HTMLInputElement | HTMLTextAreaElement {
-  if (!el) return false;
+  if (!el || !el.isConnected) return false;
   const tag = el.tagName;
-  if (tag === 'TEXTAREA') return !(el as HTMLTextAreaElement).disabled && !(el as HTMLTextAreaElement).readOnly;
+  if (tag === 'TEXTAREA') {
+    const t = el as HTMLTextAreaElement;
+    return !t.disabled && !t.readOnly && isVisible(t);
+  }
   if (tag === 'INPUT') {
     const i = el as HTMLInputElement;
     if (i.disabled || i.readOnly) return false;
-    return !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'image', 'range', 'color', 'hidden'].includes(i.type);
+    if (['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'image', 'range', 'color', 'hidden'].includes(i.type)) {
+      return false;
+    }
+    return isVisible(i);
   }
   return false;
 }

@@ -5,6 +5,7 @@ import { generateTotp } from '../shared/totp';
 import type { ContentAction, ContentMessage, ContentResult, DecryptedLogin } from '../shared/types';
 import type { SessionManager } from './sessionManager';
 import type { Storage } from '../shared/storage';
+import { resolveAutofillLogin, resolveTotpLogin, stepFromFilled, type TabLoginStore } from './tabState';
 
 export interface TabTarget {
   tabId: number;
@@ -15,6 +16,7 @@ export interface TabTarget {
 export interface ActionDeps {
   sm: SessionManager;
   storage: Storage;
+  tabState: TabLoginStore;
 }
 
 const BADGE_GREEN = '#2e9e5b';
@@ -85,7 +87,7 @@ export async function runAction(
   deps: ActionDeps,
   action: ContentAction,
   target: TabTarget,
-  opts: { loginId?: string; index?: number } = {},
+  opts: { loginId?: string; index?: number; allowCycle?: boolean; fromContextMenu?: boolean } = {},
 ): Promise<boolean> {
   await deps.sm.hydrate();
   if (!deps.sm.isUnlocked() && action !== 'GENERATE_FILL' && action !== 'GENERATE_COPY') {
@@ -95,37 +97,99 @@ export async function runAction(
   }
 
   let ok = false;
+  const logins = deps.sm.getLogins();
   switch (action) {
     case 'AUTOFILL_LOGIN': {
-      const login = pickLogin(deps.sm.getLogins(), target.url, opts.loginId, opts.index);
+      let login: DecryptedLogin | null = null;
+      if (opts.loginId || opts.index !== undefined) {
+        login = pickLogin(logins, target.url, opts.loginId, opts.index);
+      } else {
+        const matches = matchLogins(logins, target.url);
+        if (matches.length > 0) {
+          const candidateUsernames = [...new Set(matches.map((m) => m.username.trim()).filter(Boolean))];
+          const inspected = await sendToTab(
+            target.tabId,
+            { type: 'INSPECT_LOGIN_CONTEXT', candidateUsernames },
+            target.frameId,
+          );
+          if (inspected?.ok && inspected.context) {
+            const prev = await deps.tabState.get(target.tabId, target.url);
+            login = resolveAutofillLogin({
+              matches,
+              context: inspected.context,
+              prev,
+              allowCycle: !!opts.allowCycle,
+            });
+          }
+        }
+      }
       if (login) {
-        const r = await sendToTab(target.tabId, { type: 'AUTOFILL_LOGIN', username: login.username, password: login.password }, target.frameId);
+        const r = await sendToTab(
+          target.tabId,
+          { type: 'AUTOFILL_LOGIN', username: login.username, password: login.password },
+          target.frameId,
+        );
         ok = !!r?.ok;
+        if (ok) {
+          const step = stepFromFilled(r?.filled) ?? 'both';
+          await deps.tabState.set(target.tabId, target.url, { loginId: login.id, step, at: Date.now() });
+        }
       }
       break;
     }
     case 'FILL_USERNAME':
     case 'FILL_PASSWORD': {
-      const login = pickLogin(deps.sm.getLogins(), target.url, opts.loginId, opts.index);
+      let login = pickLogin(logins, target.url, opts.loginId, opts.index);
+      if (!opts.loginId && opts.index === undefined && action === 'FILL_PASSWORD') {
+        const matches = matchLogins(logins, target.url);
+        const prev = await deps.tabState.get(target.tabId, target.url);
+        if (prev) login = matches.find((m) => m.id === prev.loginId) ?? login;
+      }
       if (login) {
+        const preferContextTarget = !!opts.fromContextMenu;
         const msg: ContentMessage =
-          action === 'FILL_USERNAME' ? { type: 'FILL_USERNAME', value: login.username } : { type: 'FILL_PASSWORD', value: login.password };
+          action === 'FILL_USERNAME'
+            ? { type: 'FILL_USERNAME', value: login.username, preferContextTarget }
+            : { type: 'FILL_PASSWORD', value: login.password, preferContextTarget };
         ok = !!(await sendToTab(target.tabId, msg, target.frameId))?.ok;
+        if (ok) {
+          await deps.tabState.set(target.tabId, target.url, {
+            loginId: login.id,
+            step: action === 'FILL_USERNAME' ? 'username' : 'password',
+            at: Date.now(),
+          });
+        }
       }
       break;
     }
     case 'FILL_TOTP':
     case 'COPY_TOTP': {
-      const login = pickLogin(deps.sm.getLogins(), target.url, opts.loginId, opts.index);
+      let login: DecryptedLogin | null;
+      if (opts.loginId || opts.index !== undefined) {
+        login = pickLogin(logins, target.url, opts.loginId, opts.index);
+      } else {
+        const matches = matchLogins(logins, target.url);
+        const prev = await deps.tabState.get(target.tabId, target.url);
+        login = resolveTotpLogin(matches, prev);
+      }
       const code = login?.totp ? await generateTotp(login.totp) : null;
-      if (code) {
+      if (code && login) {
         if (action === 'FILL_TOTP') {
-          const filled = !!(await sendToTab(target.tabId, { type: 'FILL_TOTP', value: code.code }, target.frameId))?.ok;
+          const filled = !!(
+            await sendToTab(
+              target.tabId,
+              { type: 'FILL_TOTP', value: code.code, preferContextTarget: !!opts.fromContextMenu },
+              target.frameId,
+            )
+          )?.ok;
           // Also copy so it can be pasted if the page has an unusual field.
           const copied = !!(await sendToTab(target.tabId, { type: 'COPY_TEXT', value: code.code }, 0))?.ok;
           ok = filled || copied;
         } else {
           ok = !!(await sendToTab(target.tabId, { type: 'COPY_TEXT', value: code.code }, 0))?.ok;
+        }
+        if (ok) {
+          await deps.tabState.set(target.tabId, target.url, { loginId: login.id, step: 'otp', at: Date.now() });
         }
       }
       break;
@@ -135,7 +199,13 @@ export async function runAction(
       const pw = generatePassword(await deps.storage.getGenOptions());
       let filled = false;
       if (action === 'GENERATE_FILL') {
-        filled = !!(await sendToTab(target.tabId, { type: 'FILL_GENERATED_PASSWORD', value: pw }, target.frameId))?.ok;
+        filled = !!(
+          await sendToTab(
+            target.tabId,
+            { type: 'FILL_GENERATED_PASSWORD', value: pw, preferContextTarget: !!opts.fromContextMenu },
+            target.frameId,
+          )
+        )?.ok;
       }
       const copied = !!(await sendToTab(target.tabId, { type: 'COPY_TEXT', value: pw }, 0))?.ok;
       ok = filled || copied;

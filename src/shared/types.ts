@@ -170,14 +170,23 @@ export type ContentAction =
 
 /** Messages background -> content script */
 export type ContentMessage =
+  | { type: 'INSPECT_LOGIN_CONTEXT'; candidateUsernames: string[] }
   | { type: 'AUTOFILL_LOGIN'; username: string; password: string }
-  | { type: 'FILL_USERNAME'; value: string }
-  | { type: 'FILL_PASSWORD'; value: string }
-  | { type: 'FILL_TOTP'; value: string }
-  | { type: 'FILL_GENERATED_PASSWORD'; value: string }
+  | { type: 'FILL_USERNAME'; value: string; preferContextTarget?: boolean }
+  | { type: 'FILL_PASSWORD'; value: string; preferContextTarget?: boolean }
+  | { type: 'FILL_TOTP'; value: string; preferContextTarget?: boolean }
+  | { type: 'FILL_GENERATED_PASSWORD'; value: string; preferContextTarget?: boolean }
   | { type: 'COPY_TEXT'; value: string };
+
+export interface LoginContext {
+  hasUsername: boolean;
+  hasPassword: boolean;
+  hasOtp: boolean;
+  matchedUsername: string | null;
+}
 
 export interface ContentResult {
   ok: boolean;
   filled?: string[];
+  context?: LoginContext;
 }

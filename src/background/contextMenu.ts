@@ -4,7 +4,7 @@ import type { ContentAction } from '../shared/types';
 import { runAction, type ActionDeps } from './tabActions';
 
 const ROOT = 'vw-root';
-const MAX_MATCHES = 6;
+const MAX_MATCHES = 10;
 const SEP = '|';
 
 type MenuItem = chrome.contextMenus.CreateProperties;
@@ -104,7 +104,7 @@ export function registerContextMenuClicks(deps: ActionDeps) {
         deps,
         action as ContentAction,
         { tabId: tab.id, url, frameId: fieldSpecific ? info.frameId : undefined },
-        { loginId },
+        { loginId, fromContextMenu: fieldSpecific },
       );
     })();
   });

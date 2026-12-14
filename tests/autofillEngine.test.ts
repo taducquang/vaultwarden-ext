@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
-import { autofillLogin, copyToClipboard, fillField, findLoginFields, setInputValue } from '../src/content/autofillEngine';
+import {
+  autofillLogin,
+  copyToClipboard,
+  fillField,
+  findLoginFields,
+  inspectLoginContext,
+  setInputValue,
+} from '../src/content/autofillEngine';
 
 const html = (s: string) => {
   document.body.innerHTML = s;
@@ -64,6 +71,124 @@ describe('field detection', () => {
     const f = findLoginFields();
     expect(f.username?.id).toBe('u');
     expect(f.password?.id).toBe('p');
+  });
+
+  it('ignores sr-only / opacity:0 / hidden-ancestor username inputs on Step 2', () => {
+    html(`
+      <form>
+        <input id="sr" type="email" autocomplete="username" style="width:1px;height:1px;overflow:hidden;clip:rect(0px, 0px, 0px, 0px)">
+        <div style="display:none"><input id="anc" type="email" name="email"></div>
+        <div style="opacity:0"><input id="op" type="text" name="username"></div>
+        <input id="p" type="password" id="login_input_master-password">
+      </form>
+    `);
+    const f = findLoginFields();
+    expect(f.username).toBeNull();
+    expect(f.password?.id).toBe('p');
+  });
+
+  it('still treats a revealed password input (type=text) as password, never username', () => {
+    html('<form><input id="login_input_master-password" type="text" autocomplete="current-password"></form>');
+    const f = findLoginFields();
+    expect(f.username).toBeNull();
+    expect(f.password?.id).toBe('login_input_master-password');
+    expect(autofillLogin('alice@example.com', 's3cret')).toEqual(['password']);
+    expect($<HTMLInputElement>('#login_input_master-password').value).toBe('s3cret');
+  });
+
+  it('does not grab a navbar search box or another form input on a Step-2 password page', () => {
+    html(`
+      <form id="nav"><input id="q" type="search" placeholder="Search"></form>
+      <form id="login"><input id="p" type="password" name="masterPassword"></form>
+      <form id="newsletter"><input id="sub" type="email" name="email"></form>
+    `);
+    const f = findLoginFields();
+    expect(f.username).toBeNull();
+    expect(f.password?.id).toBe('p');
+    expect(autofillLogin('alice@example.com', 's3cret')).toEqual(['password']);
+    expect($<HTMLInputElement>('#q').value).toBe('');
+    expect($<HTMLInputElement>('#sub').value).toBe('');
+    expect($<HTMLInputElement>('#p').value).toBe('s3cret');
+  });
+});
+
+describe('inspectLoginContext (read-only Step 2 username matching)', () => {
+  it('detects the displayed email on Vaultwarden-style Step 2 pages without mutating DOM', () => {
+    html(`
+      <form>
+        <p><span>Logging in as</span><span>bob@example.com</span> on vw.xn--yia.net</p>
+        <input id="p" type="password" autocomplete="current-password">
+      </form>
+      <script>var decoy = "alice@example.com";</script>
+    `);
+    const w = watchMutations();
+    const ctx = inspectLoginContext(['alice@example.com', 'bob@example.com', 'carol@example.com']);
+    w.takeRecords();
+    w.stop();
+    expect(w.added).toEqual([]);
+    expect(ctx).toEqual({
+      hasUsername: false,
+      hasPassword: true,
+      hasOtp: false,
+      matchedUsername: 'bob@example.com',
+    });
+  });
+
+  it('detects username from a hidden or sr-only input on Step 2', () => {
+    html(`
+      <form>
+        <input type="hidden" name="username" value="carol@example.com">
+        <input id="p" type="password">
+      </form>
+    `);
+    const ctx = inspectLoginContext(['alice@example.com', 'carol@example.com']);
+    expect(ctx.hasUsername).toBe(false);
+    expect(ctx.hasPassword).toBe(true);
+    expect(ctx.matchedUsername).toBe('carol@example.com');
+  });
+
+  it('detects typed username in a combined form', () => {
+    html('<form><input id="u" type="email" value="bob@example.com"><input id="p" type="password"></form>');
+    const ctx = inspectLoginContext(['alice@example.com', 'bob@example.com']);
+    expect(ctx).toEqual({
+      hasUsername: true,
+      hasPassword: true,
+      hasOtp: false,
+      matchedUsername: 'bob@example.com',
+    });
+  });
+
+  it('avoids substring false positives and ignores unrelated prose for non-email usernames', () => {
+    html(`
+      <form>
+        <p>Logging in as mybob@example.com. Contact admin for help.</p>
+        <input id="p" type="password">
+      </form>
+    `);
+    const ctx = inspectLoginContext(['bob@example.com', 'admin']);
+    expect(ctx.matchedUsername).toBeNull();
+  });
+
+  it('matches exact leaf-element text for non-email usernames on Step 2', () => {
+    html(`
+      <form>
+        <div>Signing in as <strong>myhandle</strong></div>
+        <input id="p" type="password">
+      </form>
+    `);
+    const ctx = inspectLoginContext(['otheruser', 'myhandle']);
+    expect(ctx.matchedUsername).toBe('myhandle');
+  });
+
+  it('returns null when multiple distinct candidate usernames appear on the page', () => {
+    html(`
+      <form>
+        <p>Switch between alice@example.com and bob@example.com</p>
+        <input id="p" type="password">
+      </form>
+    `);
+    const ctx = inspectLoginContext(['alice@example.com', 'bob@example.com']);
+    expect(ctx.matchedUsername).toBeNull();
   });
 });
 

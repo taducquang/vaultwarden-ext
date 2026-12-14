@@ -1,6 +1,6 @@
 import { ext } from '../shared/browser';
 import type { ContentMessage, ContentResult } from '../shared/types';
-import { autofillLogin, copyToClipboard, fillField, isEditable } from './autofillEngine';
+import { autofillLogin, copyToClipboard, fillField, inspectLoginContext, isEditable } from './autofillEngine';
 
 // Guard against double-injection (manifest content_script + programmatic injection).
 const flag = '__vwExtContentLoaded';
@@ -20,8 +20,12 @@ if (!w[flag]) {
     { capture: true, passive: true },
   );
 
-  const currentTarget = (): Element | null => {
-    if (isEditable(lastTarget)) return lastTarget;
+  const currentTarget = (preferContextTarget = false): Element | null => {
+    if (preferContextTarget) {
+      const ctx = lastTarget;
+      lastTarget = null;
+      if (isEditable(ctx)) return ctx;
+    }
     const active = document.activeElement;
     return isEditable(active) ? active : null;
   };
@@ -35,19 +39,25 @@ if (!w[flag]) {
     let ok = false;
     let filled: string[] | undefined;
     switch (msg?.type) {
+      case 'INSPECT_LOGIN_CONTEXT': {
+        const context = inspectLoginContext(msg.candidateUsernames ?? []);
+        if (!context.hasUsername && !context.hasPassword && !context.hasOtp) return false;
+        sendResponse({ ok: true, context } satisfies ContentResult);
+        return false;
+      }
       case 'AUTOFILL_LOGIN':
         filled = autofillLogin(msg.username, msg.password);
         ok = filled.length > 0;
         break;
       case 'FILL_USERNAME':
-        ok = fillField(currentTarget(), 'username', msg.value);
+        ok = fillField(currentTarget(msg.preferContextTarget), 'username', msg.value);
         break;
       case 'FILL_PASSWORD':
       case 'FILL_GENERATED_PASSWORD':
-        ok = fillField(currentTarget(), 'password', msg.value);
+        ok = fillField(currentTarget(msg.preferContextTarget), 'password', msg.value);
         break;
       case 'FILL_TOTP':
-        ok = fillField(currentTarget(), 'otp', msg.value);
+        ok = fillField(currentTarget(msg.preferContextTarget), 'otp', msg.value);
         break;
       case 'COPY_TEXT':
         copyToClipboard(msg.value).then((copied) => sendResponse({ ok: copied } satisfies ContentResult));

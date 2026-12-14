@@ -81,4 +81,66 @@ describe('matchLogins ranking', () => {
     multi.uris.push({ uri: tab, match: UriMatchType.Exact });
     expect(matchLogins([L('base', 'example.com'), multi], tab).map((l) => l.id)).toEqual(['multi', 'base']);
   });
+
+  it('prefers the matching subdomain/host over other subdomains on the same base domain (even favorites)', () => {
+    const vwTab = 'https://vw.xn--yia.net/#/login';
+    const logins = [
+      L('alpha-fav', 'https://a.xn--yia.net/', null, { name: 'AAA', favorite: true }),
+      L('apex', 'https://xn--yia.net/', null, { name: 'Apex' }),
+      L('blog', 'https://blog.xn--yia.net/', null, { name: 'Blog' }),
+      L('vw-port', 'https://vw.xn--yia.net:8443/', null, { name: 'VW Port' }),
+      L('vw-other-path', 'https://vw.xn--yia.net/admin', null, { name: 'VW Admin' }),
+      L('vw-root', 'https://vw.xn--yia.net/', null, { name: 'Vaultwarden' }),
+      L('vw-exact', 'https://vw.xn--yia.net/#/login', null, { name: 'Z Exact' }),
+    ];
+    expect(matchLogins(logins, vwTab).map((l) => l.id)).toEqual([
+      'vw-exact',
+      'vw-root',
+      'vw-other-path',
+      'vw-port',
+      'alpha-fav',
+      'apex',
+      'blog',
+    ]);
+  });
+
+  it('prefers matching path prefix over root and conflicting paths on the same host', () => {
+    const adminTab = 'https://vw.xn--yia.net/admin/users';
+    const logins = [
+      L('other-path', 'https://vw.xn--yia.net/billing'),
+      L('root', 'https://vw.xn--yia.net/'),
+      L('prefix', 'https://vw.xn--yia.net/admin'),
+      L('exact-path', 'https://vw.xn--yia.net/admin/users?page=2'),
+      L('exact-url', 'https://vw.xn--yia.net/admin/users'),
+    ];
+    expect(matchLogins(logins, adminTab).map((l) => l.id)).toEqual([
+      'exact-url',
+      'exact-path',
+      'prefix',
+      'root',
+      'other-path',
+    ]);
+  });
+
+  it('prefers apex/www equivalent over unrelated subdomains', () => {
+    const logins = [
+      L('a-mail', 'https://mail.example.com/', null, { name: 'A Mail' }),
+      L('apex', 'https://example.com/', null, { name: 'Z Apex' }),
+    ];
+    expect(matchLogins(logins, 'https://www.example.com/login').map((l) => l.id)).toEqual(['apex', 'a-mail']);
+  });
+
+  it('matches IDN unicode and punycode URIs consistently', () => {
+    const punyTab = 'https://vw.xn--yia.net/login';
+    const unicodeUri = 'https://vw.\u00eb.net/login'; // xn--yia -> ë? Let's verify via URL
+    const expectedHost = new URL(unicodeUri).hostname;
+    const logins = [
+      L('other', `https://other.${expectedHost.split('.').slice(1).join('.')}/`),
+      L('idn-starts', unicodeUri.slice(0, -2), UriMatchType.StartsWith),
+      L('idn-base', `https://${expectedHost}/`),
+    ];
+    const tabForIdn = `https://${expectedHost}/login`;
+    expect(matchLogins(logins, tabForIdn).map((l) => l.id)).toEqual(['idn-starts', 'idn-base', 'other']);
+    expect(matchUri('https://vw.xn--yia.net/', null, punyTab)).toBeLessThan(matchUri('https://other.xn--yia.net/', null, punyTab)!);
+  });
 });

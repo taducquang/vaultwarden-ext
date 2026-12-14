@@ -8,6 +8,7 @@ import { registerCommands } from './commands';
 import { rebuildContextMenu, registerContextMenuClicks } from './contextMenu';
 import { SessionManager } from './sessionManager';
 import { refreshBadge, runAction, type ActionDeps } from './tabActions';
+import { TabLoginStore } from './tabState';
 
 const SYNC_ALARM = 'vw-sync';
 
@@ -38,7 +39,8 @@ const sm: SessionManager = new SessionManager({
     })();
   },
 });
-const deps: ActionDeps = { sm, storage };
+const tabState = new TabLoginStore();
+const deps: ActionDeps = { sm, storage, tabState };
 
 async function refreshActiveTab() {
   const tab = await currentTab();
@@ -80,6 +82,7 @@ ext.alarms.onAlarm.addListener((alarm) => {
 });
 
 ext.tabs.onActivated.addListener(() => void refreshActiveTab());
+ext.tabs.onRemoved.addListener((tabId) => void tabState.clearTab(tabId));
 ext.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (change.url || change.status === 'complete') {
     void (async () => {
