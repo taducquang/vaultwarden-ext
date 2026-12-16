@@ -112,7 +112,7 @@ export function pickAssetDownloadUrl(
   fallbackUrl: string,
 ): string {
   if (!assets || assets.length === 0) return fallbackUrl;
-  const preferredExt = target === 'firefox' ? ['.xpi', '.zip'] : ['.zip'];
+  const preferredExt = target === 'firefox' ? ['.xpi', '.zip'] : ['.crx', '.zip'];
   for (const ext of preferredExt) {
     const match = assets.find((a) => {
       const name = (a.name ?? '').toLowerCase();
@@ -127,7 +127,7 @@ function buildDirectDownloadUrl(tag: string, target: BrowserTarget): string {
   const file =
     target === 'firefox'
       ? `vaultwarden-ext-${tag}-firefox.xpi`
-      : `vaultwarden-ext-${tag}-chrome.zip`;
+      : `vaultwarden-ext-${tag}-chrome.crx`;
   return `https://github.com/${GITHUB_REPO}/releases/download/${tag}/${file}`;
 }
 

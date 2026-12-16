@@ -26,13 +26,13 @@ npm install
 npm run build        # -> dist/chrome and dist/firefox
 ```
 
-**Helium (Windows 11, with automatic updates from GitHub Releases)** – run PowerShell as Administrator:
+**Helium (with automatic updates from GitHub Releases)** – install the signed `.crx` directly (works on Windows, macOS and Linux without enterprise policies):
 
-```powershell
-irm https://github.com/taducquang/vaultwarden-ext/releases/latest/download/install-helium-windows.ps1 | iex
-```
+1. Download `vaultwarden-ext-vX.Y.Z-chrome.crx` from the [latest release](https://github.com/taducquang/vaultwarden-ext/releases/latest).
+2. Open `helium://extensions`, enable **Developer mode**, and remove any old unpacked copy.
+3. Drag and drop the `.crx` onto `helium://extensions` and click **Add extension** (or enable `helium://flags/#extension-mime-request-handling` → *Always prompt for install* to install `.crx` links in one click).
 
-Then remove any old unpacked copy in `helium://extensions` and restart Helium (or open `helium://policy` → *Reload policies*). Helium installs the signed `.crx` automatically and updates it in-place on every new release (or immediately via **Update now** in the popup / **Update** in `helium://extensions`). To undo, run `install-helium-windows.ps1 -Uninstall`.
+Helium reads the CRX's built-in `update_url` (`updates.xml`) and auto-updates in-place on every new release (or immediately via **Update** in the popup / `helium://extensions`). For domain-joined enterprise Windows fleets, `scripts/install-helium-windows.ps1` is also available.
 
 **Chrome / Edge / Brave (manual unpacked)** – open `chrome://extensions`, enable *Developer mode*, *Load unpacked*, pick `dist/chrome`.
 

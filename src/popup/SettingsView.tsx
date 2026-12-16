@@ -155,7 +155,7 @@ export function SettingsView({
               ? 'Auto-updates are active via GitHub updates.xml. Your browser updates automatically, or click Update to apply immediately.'
               : isFirefox
                 ? 'Firefox checks GitHub updates.json automatically when installed from the .xpi release.'
-                : 'Unpacked builds cannot self-update. Install via the Helium/Chrome policy script to enable 1-click auto-updates.'}
+                : 'Unpacked builds cannot self-update. Install the signed .crx release (enable Developer mode on extensions page and drag the .crx in) to enable 1-click auto-updates.'}
           </div>
         </div>
       )}

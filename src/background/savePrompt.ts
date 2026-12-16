@@ -20,6 +20,14 @@ function stripWww(hostname: string): string {
   return hostname.startsWith('www.') ? hostname.slice(4) : hostname;
 }
 
+function sameSiteHost(login: DecryptedLogin, targetHostname: string): boolean {
+  const target = stripWww(targetHostname);
+  return login.uris.some((u) => {
+    const lu = parseUrl(u.uri);
+    return !!lu && stripWww(lu.hostname) === target;
+  });
+}
+
 /**
  * Pure decision logic for whether a submitted login should prompt to save/update,
  * or be ignored (already saved, empty password, non-web URL, or never-save host).
@@ -45,7 +53,9 @@ export function evaluateCapturedLogin(
   const cleanPath = parsed.pathname === '/' ? '' : parsed.pathname;
   const cleanUrl = `${parsed.protocol}//${parsed.host}${cleanPath}`;
 
-  const matches = matchLogins(existingLogins, input.url);
+  // Only match existing logins on the same host (ignoring leading www.) so registering
+  // on sub2.example.com never overwrites an existing account on sub1.example.com.
+  const matches = matchLogins(existingLogins, input.url).filter((l) => sameSiteHost(l, parsed.hostname));
 
   // Already saved verbatim -> never prompt
   if (

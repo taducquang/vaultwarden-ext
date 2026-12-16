@@ -207,6 +207,22 @@ describe('extractSubmittedCredentials (passive login capture)', () => {
     expect(extractSubmittedCredentials($('#f'))).toBeNull();
   });
 
+  it('picks the explicit email/username field on signup forms that have name/company/captcha inputs before password', () => {
+    html(`
+      <form id="reg">
+        <input type="email" name="email" value="signup@example.com">
+        <input type="text" name="fullName" value="Jane Doe">
+        <input type="text" name="invite_code" value="INV-999">
+        <input type="password" name="password" value="Str0ng!Pass">
+        <input type="password" name="confirmPassword" value="Str0ng!Pass">
+      </form>
+    `);
+    expect(extractSubmittedCredentials($('#reg'))).toEqual({
+      username: 'signup@example.com',
+      password: 'Str0ng!Pass',
+    });
+  });
+
   it('captures Step 1 username-only submissions and Step 2 hidden-username + password submissions', () => {
     html('<form id="s1"><input type="email" name="identifier" value="step1@x.io"></form>');
     expect(extractSubmittedCredentials($('#s1'))).toEqual({ username: 'step1@x.io', password: '' });

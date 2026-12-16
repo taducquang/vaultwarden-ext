@@ -35,14 +35,16 @@ describe('version comparison', () => {
 describe('asset selection & GitHub release fetching', () => {
   const assets = [
     { name: 'vaultwarden-ext-v1.2.0-chrome.zip', browser_download_url: 'https://dl/chrome.zip' },
+    { name: 'vaultwarden-ext-v1.2.0-chrome.crx', browser_download_url: 'https://dl/chrome.crx' },
     { name: 'vaultwarden-ext-v1.2.0-firefox.zip', browser_download_url: 'https://dl/firefox.zip' },
     { name: 'vaultwarden-ext-v1.2.0-firefox.xpi', browser_download_url: 'https://dl/firefox.xpi' },
   ];
 
-  it('picks browser-specific download asset (prefers .xpi on Firefox, .zip on Chrome)', () => {
-    expect(pickAssetDownloadUrl(assets, 'chrome', 'https://fallback')).toBe('https://dl/chrome.zip');
+  it('picks browser-specific download asset (prefers .crx on Chrome, .xpi on Firefox, falls back to .zip)', () => {
+    expect(pickAssetDownloadUrl(assets, 'chrome', 'https://fallback')).toBe('https://dl/chrome.crx');
+    expect(pickAssetDownloadUrl([assets[0]], 'chrome', 'https://fallback')).toBe('https://dl/chrome.zip');
     expect(pickAssetDownloadUrl(assets, 'firefox', 'https://fallback')).toBe('https://dl/firefox.xpi');
-    expect(pickAssetDownloadUrl(assets.slice(0, 2), 'firefox', 'https://fallback')).toBe('https://dl/firefox.zip');
+    expect(pickAssetDownloadUrl([assets[0], assets[2]], 'firefox', 'https://fallback')).toBe('https://dl/firefox.zip');
     expect(pickAssetDownloadUrl([], 'chrome', 'https://fallback')).toBe('https://fallback');
   });
 
@@ -69,7 +71,7 @@ describe('asset selection & GitHub release fetching', () => {
       status: 'ok',
       latestVersion: '1.2.0',
       releaseUrl: 'https://github.com/taducquang/vaultwarden-ext/releases/tag/v1.2.0',
-      downloadUrl: 'https://dl/chrome.zip',
+      downloadUrl: 'https://dl/chrome.crx',
       releaseNotes: 'Bug fixes',
       publishedAt: '2026-12-14T00:00:00Z',
       etag: '"abc123"',
@@ -96,7 +98,7 @@ describe('asset selection & GitHub release fetching', () => {
       status: 'ok',
       latestVersion: '1.3.0',
       downloadUrl:
-        'https://github.com/taducquang/vaultwarden-ext/releases/download/v1.3.0/vaultwarden-ext-v1.3.0-chrome.zip',
+        'https://github.com/taducquang/vaultwarden-ext/releases/download/v1.3.0/vaultwarden-ext-v1.3.0-chrome.crx',
     });
   });
 

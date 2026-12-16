@@ -81,6 +81,28 @@ describe('evaluateCapturedLogin', () => {
     });
   });
 
+  it('creates a new login instead of overwriting when registering with the same email on a different subdomain', () => {
+    const prompt = evaluateCapturedLogin(
+      {
+        url: 'https://panel.proxyisp.net/register',
+        username: 'alice@example.com',
+        password: 'panel-specific-password',
+      },
+      existing,
+      [],
+      3000,
+      'p-sub',
+    );
+    expect(prompt).toMatchObject({
+      id: 'p-sub',
+      mode: 'create',
+      name: 'panel.proxyisp.net',
+      host: 'panel.proxyisp.net',
+      username: 'alice@example.com',
+      password: 'panel-specific-password',
+    });
+  });
+
   it('respects never-save hosts, empty passwords, and non-web URLs', () => {
     expect(
       evaluateCapturedLogin(

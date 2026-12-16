@@ -293,7 +293,7 @@ export async function encryptLoginPayload(
     type: CipherType.Login,
     folderId: input.folderId || null,
     favorite: input.favorite,
-    name: await encryptString(input.name || '(no name)', key),
+    name: await encryptString(input.name.trim() || '(no name)', key),
     notes: await e(input.notes),
     login: {
       ...existingLogin,

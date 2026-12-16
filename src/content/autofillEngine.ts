@@ -133,11 +133,22 @@ export function findLoginFields(root: Document | ShadowRoot | Element = document
     // so a Step-2 password page never grabs a navbar search box or another form's input.
     const scoped = candidates.filter((c) => c.form === password.form);
     const idx = visible.indexOf(password);
+    // Prefer an explicit username/email field before the password so signup forms with
+    // intermediate fields (Full Name, Company, Captcha, etc.) still pick the email/username.
     for (let i = idx - 1; i >= 0; i--) {
       const el = visible[i];
-      if (scoped.includes(el) && (isUsernameField(el) || USERNAME_FALLBACK_TYPES.has(el.type))) {
+      if (scoped.includes(el) && isUsernameField(el)) {
         username = el;
         break;
+      }
+    }
+    if (!username) {
+      for (let i = idx - 1; i >= 0; i--) {
+        const el = visible[i];
+        if (scoped.includes(el) && USERNAME_FALLBACK_TYPES.has(el.type)) {
+          username = el;
+          break;
+        }
       }
     }
     if (!username) username = scoped.find((i) => isUsernameField(i)) ?? null;
