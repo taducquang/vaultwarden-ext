@@ -36,10 +36,23 @@ export function b64encode(bytes: Uint8Array): string {
 
 export function b64decode(str: string): Uint8Array {
   const clean = str.replace(/-/g, '+').replace(/_/g, '/');
-  const bin = atob(clean);
+  const padded = clean.padEnd(clean.length + ((4 - (clean.length % 4)) % 4), '=');
+  const bin = atob(padded);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
+}
+
+/** Best-effort extraction of the user UUID (`sub` claim) from a Bitwarden/Vaultwarden JWT access token. */
+export function extractUserIdFromJwt(token: string): string | undefined {
+  const parts = token.split('.');
+  if (parts.length !== 3 || !parts[1]) return undefined;
+  try {
+    const payload = JSON.parse(dec.decode(b64decode(parts[1]))) as Record<string, unknown>;
+    return typeof payload.sub === 'string' && payload.sub.trim() ? payload.sub.trim() : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function b64urlEncodeString(s: string): string {
@@ -254,6 +267,7 @@ export async function encryptLoginPayload(
   existingRaw: RawCipher | null,
   userKey: SymKey,
   orgKeys: Record<string, SymKey> = {},
+  encryptedFor?: string,
 ): Promise<Record<string, unknown>> {
   let key: SymKey = existingRaw?.organizationId ? orgKeys[existingRaw.organizationId] ?? userKey : userKey;
   const itemKey = (existingRaw as { key?: string | null } | null)?.key;
@@ -267,7 +281,14 @@ export async function encryptLoginPayload(
       .map(async (u) => ({ uri: await encryptString(u.uri.trim(), key), match: u.match ?? null })),
   );
   const base: Record<string, unknown> = existingRaw ? { ...existingRaw } : {};
-  return {
+  // Sync responses include a legacy `data` object; Vaultwarden 1.38+/Bitwarden CipherRequest expects `data` to be a string (v2 blob) or absent.
+  if (base.data !== undefined && typeof base.data !== 'string') delete base.data;
+  // Sync responses return `attachments` as an array of attachment objects; omit it so servers expecting a map don't reject the update.
+  if (Array.isArray(base.attachments)) delete base.attachments;
+  if (base.organizationId === '') base.organizationId = null;
+  if (base.id === '') delete base.id;
+
+  const payload: Record<string, unknown> = {
     ...base,
     type: CipherType.Login,
     folderId: input.folderId || null,
@@ -282,4 +303,6 @@ export async function encryptLoginPayload(
       uris,
     },
   };
+  if (encryptedFor) payload.encryptedFor = encryptedFor;
+  return payload;
 }

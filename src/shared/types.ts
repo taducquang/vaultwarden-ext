@@ -80,6 +80,8 @@ export type SessionStatus = 'logged_out' | 'unlocked' | 'server_rejected';
 export interface VaultSession {
   serverUrl: string;
   email: string;
+  /** User UUID from `/api/sync` profile.id or access-token JWT `sub` (required as `encryptedFor` by Vaultwarden 1.37+). */
+  userId?: string;
   deviceIdentifier: string;
   accessToken: string;
   refreshToken: string;

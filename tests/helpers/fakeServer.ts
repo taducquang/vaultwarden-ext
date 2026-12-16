@@ -31,6 +31,7 @@ const json = (status: number, body: unknown) =>
 /** In-memory Vaultwarden speaking the real wire format (PascalCase), used through the real api.ts. */
 export class FakeVaultwarden {
   readonly url = 'https://vault.test';
+  userId = '11111111-2222-3333-4444-555555555555';
   userKey: SymKey = symKeyFromBytes(webcrypto.getRandomValues(new Uint8Array(64)));
   protectedKey = '';
   expectedHash = '';
@@ -60,21 +61,25 @@ export class FakeVaultwarden {
 
   async addLogin(o: { id: string; name: string; username?: string; password?: string; totp?: string; uri?: string; match?: number | null; folderId?: string | null; extra?: Record<string, unknown> }) {
     const k = this.userKey;
+    const encName = await encryptString(o.name, k);
+    const login = {
+      username: o.username ? await encryptString(o.username, k) : null,
+      password: o.password ? await encryptString(o.password, k) : null,
+      totp: o.totp ? await encryptString(o.totp, k) : null,
+      uris: o.uri ? [{ uri: await encryptString(o.uri, k), match: o.match ?? null }] : [],
+      passwordRevisionDate: '2024-01-01T00:00:00Z',
+    };
     this.ciphers.push({
       id: o.id,
       type: 1,
       organizationId: null,
       folderId: o.folderId ?? null,
       favorite: false,
-      name: await encryptString(o.name, k),
+      name: encName,
       notes: null,
-      login: {
-        username: o.username ? await encryptString(o.username, k) : null,
-        password: o.password ? await encryptString(o.password, k) : null,
-        totp: o.totp ? await encryptString(o.totp, k) : null,
-        uris: o.uri ? [{ uri: await encryptString(o.uri, k), match: o.match ?? null }] : [],
-        passwordRevisionDate: '2024-01-01T00:00:00Z',
-      },
+      login,
+      // Real Vaultwarden Cipher::to_json includes a legacy `data` object in sync responses.
+      data: { ...login, name: encName, notes: null, fields: [], passwordHistory: [] },
       deletedDate: null,
       ...(o.extra ?? {}),
     });
@@ -144,13 +149,38 @@ export class FakeVaultwarden {
     if (path === '/api/sync') {
       this.calls.sync++;
       if (!authed()) return json(401, {});
-      return json(200, pascalize({ profile: { key: this.protectedKey, privateKey: null, organizations: [], ...this.extraProfile }, ciphers: this.ciphers, folders: this.folders }));
+      return json(200, pascalize({ profile: { id: this.userId, key: this.protectedKey, privateKey: null, organizations: [], ...this.extraProfile }, ciphers: this.ciphers, folders: this.folders }));
     }
+    const validateCipherBody = (body: Record<string, unknown>): Response | null => {
+      // Vaultwarden 1.37+ requires `encryptedFor` matching the acting user UUID (Rocket returns 422 if missing/invalid).
+      if (body.encryptedFor !== this.userId) {
+        return json(422, {
+          error: {
+            code: 422,
+            reason: 'Unprocessable Entity',
+            description: 'The request was well-formed but was unable to be followed due to semantic errors.',
+          },
+        });
+      }
+      // Vaultwarden 1.38+/main defines CipherData.data as Option<String>; an object fails Rocket deserialization with 422.
+      if (body.data !== undefined && body.data !== null && typeof body.data !== 'string') {
+        return json(422, {
+          error: {
+            code: 422,
+            reason: 'Unprocessable Entity',
+            description: 'The request was well-formed but was unable to be followed due to semantic errors.',
+          },
+        });
+      }
+      return null;
+    };
     if (path === '/api/ciphers' && method === 'POST') {
       this.calls.create++;
       if (!authed()) return json(401, {});
-      const body = JSON.parse(String(init.body));
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
       this.lastBodies.create = body;
+      const err = validateCipherBody(body);
+      if (err) return err;
       const saved = { ...body, id: `new-${++this.counter}`, object: 'cipher' };
       this.ciphers.push(saved);
       return json(200, pascalize(saved));
@@ -166,8 +196,10 @@ export class FakeVaultwarden {
         return json(200, {});
       }
       this.calls.update++;
-      const body = JSON.parse(String(init.body));
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
       this.lastBodies.update = body;
+      const err = validateCipherBody(body);
+      if (err) return err;
       this.ciphers[idx] = { ...body, id: m[1] };
       return json(200, pascalize(this.ciphers[idx]));
     }

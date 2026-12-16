@@ -113,9 +113,19 @@ async function readJson(res: Response): Promise<{ json: Record<string, unknown>;
 }
 
 function errMessage(body: Record<string, unknown>, fallback: string): string {
-  const desc = (body.error_description ?? body.ErrorDescription ?? body.message ?? body.Message) as string | undefined;
   const model = (body.ErrorModel ?? body.errorModel) as Record<string, unknown> | undefined;
-  return (model?.Message as string) ?? (model?.message as string) ?? desc ?? fallback;
+  const validation = (model?.ValidationErrors ?? model?.validationErrors) as Record<string, unknown> | undefined;
+  if (validation && typeof validation === 'object') {
+    const first = Object.values(validation).flat().find((v) => typeof v === 'string' && v.trim()) as string | undefined;
+    if (first) return first;
+  }
+  const modelMsg = (model?.Message as string) ?? (model?.message as string);
+  if (modelMsg) return modelMsg;
+  const desc = (body.error_description ?? body.ErrorDescription ?? body.message ?? body.Message) as string | undefined;
+  if (desc) return desc;
+  const errObj = body.error && typeof body.error === 'object' ? (body.error as Record<string, unknown>) : undefined;
+  const rocketMsg = (errObj?.description as string) ?? (errObj?.reason as string);
+  return rocketMsg || fallback;
 }
 
 function authHeaders(accessToken: string, json = false): Record<string, string> {
@@ -288,6 +298,7 @@ export async function refreshAccessToken(serverUrl: string, refreshToken: string
 
 export interface SyncResponse {
   profile: {
+    id?: string;
     key?: string;
     privateKey?: string;
     organizations: Array<{ id: string; key: string }>;
@@ -299,12 +310,13 @@ export interface SyncResponse {
 export async function syncVault(serverUrl: string, accessToken: string): Promise<SyncResponse> {
   const json = await authedJson(serverUrl, '/api/sync?excludeDomains=true', accessToken, 'GET');
   const n = normalizeKeys<{
-    profile?: { key?: string; privateKey?: string; organizations?: Array<{ id: string; key: string }> };
+    profile?: { id?: string; key?: string; privateKey?: string; organizations?: Array<{ id: string; key: string }> };
     ciphers?: RawCipher[];
     folders?: RawFolder[];
   }>(json);
   return {
     profile: {
+      id: n.profile?.id,
       key: n.profile?.key,
       privateKey: n.profile?.privateKey,
       organizations: n.profile?.organizations ?? [],

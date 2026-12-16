@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   b64decode,
   b64encode,
+  b64urlEncodeString,
   decryptCipher,
   decryptProtectedSymmetricKey,
   decryptRsaKey,
@@ -14,6 +15,7 @@ import {
   encryptBytes,
   encryptLoginPayload,
   encryptString,
+  extractUserIdFromJwt,
   stretchMasterKey,
   symKeyFromBytes,
   symKeyToBytes,
@@ -160,15 +162,25 @@ describe('cipher (de)serialisation', () => {
     expect(await decryptCipher(raw, userKey, {})).toBeNull();
   });
 
-  it('encryptLoginPayload round-trips and preserves unknown fields on edit', async () => {
+  it('encryptLoginPayload round-trips, includes encryptedFor, strips legacy sync data object, and preserves unknown fields on edit', async () => {
     const key = randKey();
-    const existing = await login(key, { fields: [{ name: 'x' }], reprompt: 1, attachments: null });
+    const existing = await login(key, {
+      fields: [{ name: 'x' }],
+      reprompt: 1,
+      attachments: [{ id: 'att1', fileName: '2.a|b|c' }],
+      data: { name: 'legacy-object', username: 'legacy' },
+    });
     (existing.login as Record<string, unknown>).passwordRevisionDate = '2024-01-01';
     const payload = await encryptLoginPayload(
       { id: 'c1', name: 'GitHub 2', username: 'octo2', password: 'new', totp: '', notes: '', uris: [{ uri: ' https://gh.io ', match: null }], folderId: 'f1', favorite: true },
       existing,
       key,
+      {},
+      'user-uuid-123',
     );
+    expect(payload.encryptedFor).toBe('user-uuid-123');
+    expect(payload.data).toBeUndefined();
+    expect(payload.attachments).toBeUndefined();
     expect(payload.fields).toEqual([{ name: 'x' }]);
     expect(payload.reprompt).toBe(1);
     expect((payload.login as Record<string, unknown>).passwordRevisionDate).toBe('2024-01-01');
@@ -176,6 +188,14 @@ describe('cipher (de)serialisation', () => {
     const back = await decryptCipher(payload as unknown as RawCipher, key);
     expect(back).toMatchObject({ name: 'GitHub 2', username: 'octo2', password: 'new', totp: '', folderId: 'f1', favorite: true });
     expect(back!.uris[0].uri).toBe('https://gh.io');
+  });
+
+  it('extractUserIdFromJwt decodes unpadded base64url sub claims and rejects invalid tokens', () => {
+    const header = b64urlEncodeString(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+    const payload = b64urlEncodeString(JSON.stringify({ sub: '11111111-2222-3333-4444-555555555555', email: 'u@x.io' }));
+    expect(extractUserIdFromJwt(`${header}.${payload}.sig`)).toBe('11111111-2222-3333-4444-555555555555');
+    expect(extractUserIdFromJwt('not-a-jwt')).toBeUndefined();
+    expect(extractUserIdFromJwt('a.!!!.c')).toBeUndefined();
   });
 
   it('decryptToBytes rejects unsupported types', async () => {

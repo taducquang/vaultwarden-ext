@@ -15,6 +15,7 @@ import {
   deriveMasterKey,
   deriveMasterPasswordHash,
   encryptLoginPayload,
+  extractUserIdFromJwt,
   stretchMasterKey,
   symKeyFromB64,
   symKeyToB64,
@@ -169,6 +170,7 @@ export class SessionManager {
     const session: VaultSession = {
       serverUrl,
       email,
+      userId: extractUserIdFromJwt(token.accessToken),
       deviceIdentifier,
       accessToken: token.accessToken,
       refreshToken: token.refreshToken,
@@ -192,6 +194,8 @@ export class SessionManager {
 
   private async applySync(sync: SyncResponse, privateKeyEnc?: string) {
     const session = this.session!;
+    if (sync.profile.id) session.userId = sync.profile.id;
+    else if (!session.userId) session.userId = extractUserIdFromJwt(session.accessToken);
     const userKey = this.userKey();
 
     // Organisation keys
@@ -257,6 +261,7 @@ export class SessionManager {
     if (!s) return;
     s.status = 'server_rejected';
     s.statusReason = reason;
+    s.userId = '';
     s.accessToken = '';
     s.refreshToken = '';
     s.tokenExpiresAt = 0;
@@ -318,13 +323,28 @@ export class SessionManager {
     }
   }
 
+  private async resolveUserId(): Promise<string | undefined> {
+    if (!this.session) return undefined;
+    if (this.session.userId) return this.session.userId;
+    const fromJwt = extractUserIdFromJwt(this.session.accessToken);
+    if (fromJwt) {
+      this.session.userId = fromJwt;
+      await this.storage.setSession(this.session);
+      return fromJwt;
+    }
+    // Legacy persisted session without userId and non-JWT token: sync once to populate profile.id.
+    await this.sync();
+    return this.session?.userId || undefined;
+  }
+
   async saveLogin(input: LoginInput): Promise<DecryptedLogin> {
     await this.hydrate();
     if (!this.isUnlocked()) throw new Error('Vault is locked');
+    const userId = await this.resolveUserId();
     const existing = input.id ? this.vault.rawCiphers[input.id] ?? null : null;
     const userKey = this.userKey();
     const orgKeys = this.orgKeys();
-    const payload = await encryptLoginPayload(input, existing, userKey, orgKeys);
+    const payload = await encryptLoginPayload(input, existing, userKey, orgKeys, userId);
     const saved = await this.withValidToken((tok) =>
       existing
         ? this.api.updateCipher(this.session!.serverUrl, tok, existing.id, payload)

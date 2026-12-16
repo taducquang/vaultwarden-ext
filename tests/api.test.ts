@@ -4,6 +4,7 @@ import {
   VaultNetworkError,
   VaultTwoFactorRequiredError,
   cleanServerUrl,
+  createCipher,
   fetchImpl,
   loginWithPassword,
   prelogin,
@@ -75,5 +76,34 @@ describe('HTML response handling & 2FA helpers', () => {
     expect((fetchImpl.fn as ReturnType<typeof vi.fn>).mock.calls[1][0]).toBe(
       'https://vw.xn--yia.net/api/two-factor/send-email-login',
     );
+  });
+
+  it('surfaces Rocket 422 descriptions and ValidationErrors in VaultApiError messages', async () => {
+    fetchImpl.fn = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 422,
+            reason: 'Unprocessable Entity',
+            description: 'The request was well-formed but was unable to be followed due to semantic errors.',
+          },
+        }),
+        { status: 422, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    await expect(createCipher('https://vw.xn--yia.net', 'tok', { type: 1 })).rejects.toThrow(/semantic errors/);
+
+    fetchImpl.fn = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ErrorModel: {
+            Message: 'The model state is invalid.',
+            ValidationErrors: { EncryptedFor: ['The EncryptedFor field is required.'] },
+          },
+        }),
+        { status: 400, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    await expect(createCipher('https://vw.xn--yia.net', 'tok', { type: 1 })).rejects.toThrow(/EncryptedFor field is required/);
   });
 });

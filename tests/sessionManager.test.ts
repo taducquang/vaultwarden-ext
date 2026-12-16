@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { SessionManager } from '../src/background/sessionManager';
 import { api, VaultTwoFactorRequiredError, VaultAuthError } from '../src/shared/api';
-import { decryptString, symKeyFromB64, encryptString } from '../src/shared/crypto';
+import { b64urlEncodeString, decryptString, symKeyFromB64, encryptString } from '../src/shared/crypto';
 import { MemoryKvStore, Storage } from '../src/shared/storage';
 import { KdfType, type LoginInput, type RawCipher } from '../src/shared/types';
 import { FakeVaultwarden } from './helpers/fakeServer';
@@ -200,6 +200,7 @@ describe('add / edit / delete', () => {
     const saved = await sm.saveLogin(input());
     expect(saved.id).toMatch(/^new-/);
     expect(sm.getLogin(saved.id)).toMatchObject({ name: 'New', username: 'me', password: 'secret', folderId: 'f1' });
+    expect((server.lastBodies.create as Record<string, unknown>).encryptedFor).toBe(server.userId);
     const sent = JSON.stringify(server.lastBodies.create);
     expect(sent).not.toContain('secret');
     expect(sent).not.toContain('new.example');
@@ -240,6 +241,33 @@ describe('add / edit / delete', () => {
     await sm.saveLogin(input());
     expect(server.calls.refresh).toBe(1);
     expect(server.calls.create).toBe(2); // rejected, then retried
+  });
+
+  it('recovers userId for legacy persisted sessions without forcing re-login (JWT sub or sync fallback)', async () => {
+    const sm = makeManager();
+    await login(sm);
+
+    // 1. Legacy session without userId, with a JWT access token containing `sub`
+    const storage = new Storage(kv);
+    const stored = (await storage.getSession())!;
+    const jwt = `${b64urlEncodeString('{"alg":"RS256"}')}.${b64urlEncodeString(JSON.stringify({ sub: server.userId }))}.sig`;
+    server.validAccess.add(jwt);
+    await storage.setSession({ ...stored, userId: undefined, accessToken: jwt });
+
+    const fromJwt = makeManager();
+    const saved1 = await fromJwt.saveLogin(input({ name: 'Via JWT' }));
+    expect(saved1.name).toBe('Via JWT');
+    expect((await storage.getSession())!.userId).toBe(server.userId);
+
+    // 2. Legacy session without userId and non-JWT token -> falls back to syncing profile.id
+    const stored2 = (await storage.getSession())!;
+    await storage.setSession({ ...stored2, userId: undefined, accessToken: stored.accessToken });
+    const syncsBefore = server.calls.sync;
+    const fromSync = makeManager();
+    const saved2 = await fromSync.saveLogin(input({ name: 'Via Sync' }));
+    expect(saved2.name).toBe('Via Sync');
+    expect(server.calls.sync).toBe(syncsBefore + 1);
+    expect((await storage.getSession())!.userId).toBe(server.userId);
   });
 
   it('refuses to operate while locked', async () => {
