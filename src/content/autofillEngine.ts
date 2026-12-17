@@ -381,6 +381,88 @@ export function fillField(
   return true;
 }
 
+function isCurrentPasswordField(input: HTMLInputElement): boolean {
+  const ac = (input.getAttribute('autocomplete') ?? '').toLowerCase();
+  if (ac.includes('current-password')) return true;
+  const h = haystack(input);
+  return (
+    /(current|old|existing|previous).?(passw|pwd)/.test(h) &&
+    !/(new|confirm|repeat|retype|verify|again)/.test(h)
+  );
+}
+
+/**
+ * Fill a generated password into password + confirmation fields together so both
+ * receive the exact same password in one shortcut/menu action.
+ * - Signup forms (Password + Confirm Password): fills both with the same password.
+ * - Change-password forms (Current + New + Confirm): fills New + Confirm, leaving Current untouched.
+ * - Explicit right-click on a non-password field: respects the right-clicked target.
+ */
+export function fillGeneratedPassword(
+  target: Element | null | undefined,
+  value: string,
+  opts: { preferContextTarget?: boolean } = {},
+  root: Document = document,
+): boolean {
+  const editableTarget = isEditable(target) ? target : null;
+  const targetIsPw =
+    editableTarget instanceof (editableTarget?.ownerDocument.defaultView?.HTMLInputElement ?? HTMLInputElement) &&
+    isPasswordField(editableTarget);
+
+  // Explicit right-click on a non-password field (e.g. a custom text box / textarea)
+  if (opts.preferContextTarget && editableTarget && !targetIsPw) {
+    setInputValue(editableTarget, value);
+    return true;
+  }
+
+  const all: HTMLInputElement[] = [];
+  collectInputs(root, all);
+  const pwInputs = all.filter(
+    (i) => !i.disabled && !i.readOnly && i.type !== 'hidden' && isVisible(i) && isPasswordField(i),
+  );
+
+  if (pwInputs.length === 0) {
+    if (editableTarget) {
+      setInputValue(editableTarget, value);
+      return true;
+    }
+    return false;
+  }
+
+  const anchor = targetIsPw ? (editableTarget as HTMLInputElement) : pwInputs[0];
+  const scoped = pwInputs.filter((p) => p.form === anchor.form);
+  const group = scoped.length > 0 ? scoped : pwInputs;
+
+  let toFill: HTMLInputElement[];
+  if (group.length === 1) {
+    toFill = [group[0]];
+  } else if (group.length === 2) {
+    const c0 = isCurrentPasswordField(group[0]);
+    const c1 = isCurrentPasswordField(group[1]);
+    if (c0 !== c1) {
+      // Current Password + New Password (no confirmation field)
+      if (opts.preferContextTarget && targetIsPw) toFill = [anchor];
+      else toFill = [c0 ? group[1] : group[0]];
+    } else {
+      // Password + Confirm Password (or New Password + Confirm New Password)
+      toFill = [group[0], group[1]];
+    }
+  } else {
+    // 3+ password inputs (e.g. Current Password + New Password + Confirm New Password)
+    if (opts.preferContextTarget && targetIsPw && isCurrentPasswordField(anchor)) {
+      toFill = [anchor];
+    } else {
+      const nonCurrent = group.filter((p) => !isCurrentPasswordField(p));
+      toFill = nonCurrent.length >= 2 ? nonCurrent.slice(0, 2) : [group[1], group[2]];
+    }
+  }
+
+  for (const input of toFill) {
+    setInputValue(input, value);
+  }
+  return toFill.length > 0;
+}
+
 /** Fill username+password where available. Handles multi-step logins. */
 export function autofillLogin(username: string, password: string, root: Document = document): string[] {
   const f = findLoginFields(root);

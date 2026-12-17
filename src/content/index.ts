@@ -12,6 +12,7 @@ import {
   copyToClipboard,
   extractSubmittedCredentials,
   fillField,
+  fillGeneratedPassword,
   inspectLoginContext,
   isEditable,
 } from './autofillEngine';
@@ -227,7 +228,9 @@ if (!w[flag]) {
         break;
       case 'FILL_PASSWORD':
       case 'FILL_GENERATED_PASSWORD':
-        ok = fillField(currentTarget(msg.preferContextTarget), 'password', msg.value);
+        ok = fillGeneratedPassword(currentTarget(msg.preferContextTarget), msg.value, {
+          preferContextTarget: !!msg.preferContextTarget,
+        });
         break;
       case 'FILL_TOTP':
         ok = fillField(currentTarget(msg.preferContextTarget), 'otp', msg.value);

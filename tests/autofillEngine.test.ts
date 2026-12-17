@@ -5,6 +5,7 @@ import {
   copyToClipboard,
   extractSubmittedCredentials,
   fillField,
+  fillGeneratedPassword,
   findLoginFields,
   inspectLoginContext,
   setInputValue,
@@ -366,5 +367,78 @@ describe('clipboard', () => {
     const before = document.body.innerHTML;
     expect(await copyToClipboard('abc')).toBe(false);
     expect(document.body.innerHTML).toBe(before);
+  });
+});
+
+describe('fillGeneratedPassword', () => {
+  it('fills both Password and Confirm Password with the exact same password in one press (even when focused on Password, Confirm, or another field)', () => {
+    html(`
+      <form>
+        <input id="first" name="firstName" type="text" placeholder="John" />
+        <input id="last" name="lastName" type="text" placeholder="Doe" />
+        <input id="email" name="email" type="email" placeholder="email@dokploy.com" />
+        <label for="pw">Password</label>
+        <input id="pw" name="password" type="password" />
+        <label for="cpw">Confirm Password</label>
+        <input id="cpw" name="confirmPassword" type="password" />
+      </form>
+    `);
+
+    // Pressed while focused on Password
+    expect(fillGeneratedPassword($('#pw'), 'GenPass#111')).toBe(true);
+    expect($<HTMLInputElement>('#pw').value).toBe('GenPass#111');
+    expect($<HTMLInputElement>('#cpw').value).toBe('GenPass#111');
+    expect($<HTMLInputElement>('#last').value).toBe('');
+
+    // Pressed again while focused on Confirm Password -> updates BOTH to the same new password
+    expect(fillGeneratedPassword($('#cpw'), 'GenPass#222')).toBe(true);
+    expect($<HTMLInputElement>('#pw').value).toBe('GenPass#222');
+    expect($<HTMLInputElement>('#cpw').value).toBe('GenPass#222');
+
+    // Pressed via shortcut while focused on Last Name -> fills Password + Confirm, never overwrites Last Name
+    expect(fillGeneratedPassword($('#last'), 'GenPass#333')).toBe(true);
+    expect($<HTMLInputElement>('#last').value).toBe('');
+    expect($<HTMLInputElement>('#pw').value).toBe('GenPass#333');
+    expect($<HTMLInputElement>('#cpw').value).toBe('GenPass#333');
+  });
+
+  it('fills both fields even when passwords are unmasked as type="text"', () => {
+    html(`
+      <form>
+        <label for="pw">Password</label>
+        <input id="pw" name="password" type="text" />
+        <label for="cpw">Confirm Password</label>
+        <input id="cpw" name="confirmPassword" type="text" />
+      </form>
+    `);
+    expect(fillGeneratedPassword($('#pw'), 'ShownPass!99')).toBe(true);
+    expect($<HTMLInputElement>('#pw').value).toBe('ShownPass!99');
+    expect($<HTMLInputElement>('#cpw').value).toBe('ShownPass!99');
+  });
+
+  it('fills New + Confirm on 3-field change-password forms without overwriting Current Password', () => {
+    html(`
+      <form>
+        <input id="cur" autocomplete="current-password" type="password" value="OldPass!1" />
+        <input id="npw" autocomplete="new-password" type="password" />
+        <input id="ncpw" name="confirmNewPassword" type="password" />
+      </form>
+    `);
+    expect(fillGeneratedPassword($('#npw'), 'FreshPass!2')).toBe(true);
+    expect($<HTMLInputElement>('#cur').value).toBe('OldPass!1');
+    expect($<HTMLInputElement>('#npw').value).toBe('FreshPass!2');
+    expect($<HTMLInputElement>('#ncpw').value).toBe('FreshPass!2');
+  });
+
+  it('respects explicit right-click (preferContextTarget) on a non-password field', () => {
+    html(`
+      <form>
+        <input id="custom" name="secretToken" type="text" />
+        <input id="pw" name="password" type="password" />
+      </form>
+    `);
+    expect(fillGeneratedPassword($('#custom'), 'TokenPass!7', { preferContextTarget: true })).toBe(true);
+    expect($<HTMLInputElement>('#custom').value).toBe('TokenPass!7');
+    expect($<HTMLInputElement>('#pw').value).toBe('');
   });
 });
