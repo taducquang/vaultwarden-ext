@@ -48,17 +48,26 @@ describe.each(['chrome', 'firefox'] as const)('%s build', (target) => {
     for (const r of refs) expect(existsSync(join(root, 'dist', target, 'popup', r)), r).toBe(true);
   });
 
-  it('background and content bundles are self-contained (no module imports)', () => {
-    for (const f of ['background.js', 'content.js']) {
+  it('background, content, and passkey bundles are self-contained (no module imports)', () => {
+    for (const f of ['background.js', 'content.js', 'passkey.js']) {
       const src = readFileSync(join(root, 'dist', target, f), 'utf8');
       expect(src).not.toMatch(/^\s*import\s/m);
       expect(src).not.toMatch(/\brequire\(/);
     }
   });
 
-  it('content bundle never creates page elements apart from the clipboard fallback', () => {
-    const src = readFileSync(join(root, 'dist', target, 'content.js'), 'utf8');
-    expect(src.match(/createElement\(/g) ?? []).toHaveLength(1);
+  it('content and passkey bundles never create page elements apart from the clipboard fallback', () => {
+    const contentSrc = readFileSync(join(root, 'dist', target, 'content.js'), 'utf8');
+    expect(contentSrc.match(/createElement\(/g) ?? []).toHaveLength(1);
+    const passkeySrc = readFileSync(join(root, 'dist', target, 'passkey.js'), 'utf8');
+    expect(passkeySrc.match(/createElement\(/g) ?? []).toHaveLength(0);
+  });
+
+  it('registers the MAIN-world passkey bridge at document_start', () => {
+    const mainScript = m.content_scripts.find((cs: any) => cs.js?.includes('passkey.js'));
+    expect(mainScript).toBeDefined();
+    expect(mainScript.world).toBe('MAIN');
+    expect(mainScript.run_at).toBe('document_start');
   });
 });
 

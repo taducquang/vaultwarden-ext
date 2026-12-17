@@ -14,6 +14,7 @@ A small, fast browser extension for [Vaultwarden](https://github.com/dani-garcia
 - **Right-click menu** – *Autofill login*, *Fill username / password*, *Fill 2FA code*, *Copy 2FA code*, *Generate & fill / copy password*, *Sync vault now*. Right-clicking a specific field fills exactly that field.
 - **Keyboard shortcuts** – fully customizable (see below).
 - **TOTP** – SHA-1/256/512, Base32 secrets and `otpauth://` URIs, live countdown in the popup.
+- **Passkeys (WebAuthn / FIDO2)** – automatically prompts in a floating popup window to create or sign in with Bitwarden/Vaultwarden-compatible passkeys (`login.fido2Credentials`), with one-click fallback to the browser's hardware key / QR dialog.
 - **Add / edit / delete logins** from the popup (fields the UI does not know about are preserved on edit).
 - **Password & passphrase generator** – options are shared by the popup, the context menu and the shortcut.
 - **KDFs** – PBKDF2-SHA256 and Argon2id. 2FA sign-in with authenticator app / email code.

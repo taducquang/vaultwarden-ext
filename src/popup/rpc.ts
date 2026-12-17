@@ -1,5 +1,12 @@
 import { ext } from '../shared/browser';
-import type { BgMessage, DecryptedFolder, DecryptedLogin, PendingSavePrompt, UpdateState } from '../shared/types';
+import type {
+  BgMessage,
+  DecryptedFolder,
+  DecryptedLogin,
+  PendingPasskeyPrompt,
+  PendingSavePrompt,
+  UpdateState,
+} from '../shared/types';
 import type { PublicState } from '../background/sessionManager';
 
 export interface RpcResult {
@@ -15,6 +22,7 @@ export interface RpcResult {
   matches?: string[];
   update?: UpdateState;
   pendingSave?: PendingSavePrompt | null;
+  pendingPasskey?: PendingPasskeyPrompt | null;
   neverSaveHosts?: string[];
 }
 

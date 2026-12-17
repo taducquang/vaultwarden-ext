@@ -121,6 +121,31 @@ export function ItemEditor({
             )}
           </div>
         </div>
+        {(f.fido2Credentials?.length ?? 0) > 0 && (
+          <div className="field">
+            <span style={{ color: 'var(--muted)', fontSize: 11 }}>Passkeys</span>
+            {(f.fido2Credentials ?? []).map((pk) => (
+              <div className="kv" key={pk.credentialId} style={{ alignItems: 'center', marginTop: 4 }}>
+                <span style={{ color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {pk.rpId}{pk.userName ? ` · ${pk.userName}` : ''}
+                </span>
+                <button
+                  type="button"
+                  className="icon fixed"
+                  title="Remove passkey"
+                  onClick={() =>
+                    set(
+                      'fido2Credentials',
+                      (f.fido2Credentials ?? []).filter((x) => x.credentialId !== pk.credentialId),
+                    )
+                  }
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
         <label className="field"><span>Notes</span><textarea value={f.notes} onChange={(e) => set('notes', e.target.value)} /></label>
         {error && <div className="banner error">{error}</div>}
         <div className="row">

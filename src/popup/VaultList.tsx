@@ -53,7 +53,12 @@ function Item({
     <div className={`item ${match ? 'match' : ''}`}>
       <div className="head">
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div className="name">{login.favorite ? '★ ' : ''}{login.name}</div>
+          <div className="name">
+            {login.favorite ? '★ ' : ''}{login.name}
+            {(login.fido2Credentials?.length ?? 0) > 0 && (
+              <span className="pill" title="Has saved passkey">Passkey</span>
+            )}
+          </div>
           <div className="sub">{login.username || '—'}</div>
         </div>
         {totp && (

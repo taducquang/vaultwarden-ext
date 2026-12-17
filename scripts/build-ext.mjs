@@ -20,8 +20,12 @@ if (!existsSync(join(root, 'assets', 'icons', 'icon128.png'))) {
 // 2. popup (vite)
 await viteBuild({ configFile: join(root, 'vite.config.ts'), logLevel: 'warn' });
 
-// 3. background + content: single-file IIFE bundles (built with vite/rollup lib mode)
-for (const [entry, file] of [['src/background/index.ts', 'background.js'], ['src/content/index.ts', 'content.js']]) {
+// 3. background + content + MAIN-world passkey bridge: single-file IIFE bundles (built with vite/rollup lib mode)
+for (const [entry, file] of [
+  ['src/background/index.ts', 'background.js'],
+  ['src/content/index.ts', 'content.js'],
+  ['src/content/passkeyMain.ts', 'passkey.js'],
+]) {
   await viteBuild({
     configFile: false,
     root,
@@ -55,6 +59,7 @@ for (const target of targets) {
   cpSync(join(root, 'assets', 'icons'), join(out, 'icons'), { recursive: true });
   cpSync(join(dist, 'tmp', 'background.js'), join(out, 'background.js'));
   cpSync(join(dist, 'tmp', 'content.js'), join(out, 'content.js'));
+  cpSync(join(dist, 'tmp', 'passkey.js'), join(out, 'passkey.js'));
   writeFileSync(join(out, 'manifest.json'), JSON.stringify(buildManifest(target, pkg.version), null, 2));
   console.log(`built dist/${target}`);
 }

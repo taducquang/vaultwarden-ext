@@ -7,12 +7,14 @@ import type { BgMessage, PendingSavePrompt } from '../shared/types';
 import { registerCommands } from './commands';
 import { rebuildContextMenu, registerContextMenuClicks } from './contextMenu';
 import {
+  clearPasskeyPopupWindowId,
   clearPopoutTabId,
   clearSavePopupWindowId,
   closeSavePromptPopup,
   openPopoutWindow,
   openSavePromptPopup,
 } from './popout';
+import { PasskeyManager } from './passkeyManager';
 import {
   SAVE_NOTIF_PREFIX,
   SavePromptStore,
@@ -58,6 +60,15 @@ const sm: SessionManager = new SessionManager({
 const tabState = new TabLoginStore();
 const savePrompts = new SavePromptStore();
 const deps: ActionDeps = { sm, storage, tabState, savePrompts };
+const passkeyManager = new PasskeyManager({
+  sm,
+  onSaved: () => {
+    void (async () => {
+      const tab = await currentTab();
+      if (tab?.id) flashBadge(deps, { tabId: tab.id, url: tab.url ?? '' }, true);
+    })();
+  },
+});
 let stagedUpdateVersion: string | null = null;
 
 const updater = new UpdateManager({
@@ -298,6 +309,11 @@ ext.tabs.onRemoved.addListener((tabId) => {
 if (ext.windows?.onRemoved) {
   ext.windows.onRemoved.addListener((windowId) => {
     void clearSavePopupWindowId(windowId);
+    void (async () => {
+      if (await clearPasskeyPopupWindowId(windowId)) {
+        await passkeyManager.handlePopupWindowClosed();
+      }
+    })();
   });
 }
 ext.tabs.onUpdated.addListener((tabId, change, tab) => {
@@ -340,6 +356,7 @@ async function handle(msg: BgMessage, sender: chrome.runtime.MessageSender): Pro
     case 'LOGOUT':
       await savePrompts.setPending(null);
       await closeSavePromptPopup();
+      await passkeyManager.abort();
       await sm.logout();
       return { ok: true, state: await sm.getPublicState() };
     case 'SYNC':
@@ -410,6 +427,17 @@ async function handle(msg: BgMessage, sender: chrome.runtime.MessageSender): Pro
       return { ok: true, neverSaveHosts: await storage.removeNeverSaveHost(msg.host) };
     case 'OPEN_POPOUT':
       return { ok: await openPopoutWindow(msg.view ?? 'login') };
+    case 'PASSKEY_CREATE':
+      return await passkeyManager.handleCreate(msg.requestId, msg.options, sender);
+    case 'PASSKEY_GET':
+      return await passkeyManager.handleGet(msg.requestId, msg.options, sender);
+    case 'PASSKEY_ABORT':
+      await passkeyManager.abort(msg.requestId);
+      return { ok: true };
+    case 'GET_PENDING_PASSKEY':
+      return { ok: true, pendingPasskey: passkeyManager.getPendingPrompt() };
+    case 'RESOLVE_PENDING_PASSKEY':
+      return await passkeyManager.resolveDecision(msg);
   }
 }
 

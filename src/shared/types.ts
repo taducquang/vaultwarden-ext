@@ -27,6 +27,23 @@ export enum UriMatchType {
   Never = 5,
 }
 
+/** Raw encrypted FIDO2 / Passkey credential inside `RawCipher.login.fido2Credentials`. */
+export interface RawFido2Credential {
+  credentialId?: string | null;
+  keyType?: string | null;
+  keyAlgorithm?: string | null;
+  keyCurve?: string | null;
+  keyValue?: string | null;
+  rpId?: string | null;
+  userHandle?: string | null;
+  userName?: string | null;
+  counter?: string | null;
+  rpName?: string | null;
+  userDisplayName?: string | null;
+  discoverable?: string | null;
+  creationDate?: string | null;
+}
+
 /** Raw (still encrypted) cipher as returned by the server (camelCase-normalised). */
 export interface RawCipher {
   id: string;
@@ -41,6 +58,7 @@ export interface RawCipher {
     password?: string | null;
     totp?: string | null;
     uris?: Array<{ uri?: string | null; match?: number | null }> | null;
+    fido2Credentials?: RawFido2Credential[] | null;
     [k: string]: unknown;
   } | null;
   deletedDate?: string | null;
@@ -57,6 +75,25 @@ export interface DecryptedUri {
   match: UriMatchType | null;
 }
 
+export interface DecryptedFido2Credential {
+  /** Bitwarden UUID string (or `b64.<base64url>` for external credentials). */
+  credentialId: string;
+  keyType: string;
+  keyAlgorithm: string;
+  keyCurve: string;
+  /** Base64url-encoded PKCS#8 private key. */
+  keyValue: string;
+  rpId: string;
+  rpName: string;
+  /** Base64url-encoded WebAuthn user.id. */
+  userHandle: string;
+  userName: string;
+  userDisplayName: string;
+  counter: number;
+  discoverable: boolean;
+  creationDate: string;
+}
+
 export interface DecryptedLogin {
   id: string;
   name: string;
@@ -65,6 +102,7 @@ export interface DecryptedLogin {
   totp: string;
   notes: string;
   uris: DecryptedUri[];
+  fido2Credentials?: DecryptedFido2Credential[];
   folderId: string | null;
   organizationId: string | null;
   favorite: boolean;
@@ -138,6 +176,8 @@ export interface LoginInput {
   totp: string;
   notes: string;
   uris: DecryptedUri[];
+  /** Omit to preserve existing passkeys on update; pass array to replace. */
+  fido2Credentials?: DecryptedFido2Credential[];
   folderId: string | null;
   favorite: boolean;
 }
@@ -151,6 +191,80 @@ export interface PendingSavePrompt {
   url: string;
   username: string;
   password: string;
+  at: number;
+}
+
+export interface SerializedPasskeyCreateOptions {
+  origin: string;
+  crossOrigin: boolean;
+  rp: { id?: string; name: string };
+  user: { id: string; name: string; displayName: string };
+  challenge: string;
+  pubKeyCredParams: Array<{ type: string; alg: number }>;
+  excludeCredentialIds: string[];
+  discoverable: boolean;
+}
+
+export interface SerializedPasskeyGetOptions {
+  origin: string;
+  crossOrigin: boolean;
+  rpId?: string;
+  challenge: string;
+  allowCredentialIds: string[];
+  mediation?: string;
+}
+
+export interface SerializedPasskeyCreateResult {
+  id: string;
+  rawId: string;
+  authenticatorAttachment: 'platform';
+  clientDataJSON: string;
+  attestationObject: string;
+  authenticatorData: string;
+  publicKey: string;
+  publicKeyAlgorithm: number;
+  transports: string[];
+}
+
+export interface SerializedPasskeyGetResult {
+  id: string;
+  rawId: string;
+  authenticatorAttachment: 'platform';
+  clientDataJSON: string;
+  authenticatorData: string;
+  signature: string;
+  userHandle: string | null;
+}
+
+export type PasskeyBridgeReply =
+  | { action: 'resolved'; kind: 'create'; data: SerializedPasskeyCreateResult }
+  | { action: 'resolved'; kind: 'get'; data: SerializedPasskeyGetResult }
+  | { action: 'fallback' }
+  | { action: 'error'; name: string; message: string };
+
+export interface PasskeyCandidateSummary {
+  loginId: string;
+  loginName: string;
+  credentialId: string;
+  rpId: string;
+  userName: string;
+  userDisplayName: string;
+}
+
+export interface PendingPasskeyPrompt {
+  requestId: string;
+  kind: 'create' | 'get';
+  rpId: string;
+  rpName: string;
+  origin: string;
+  /** Create mode fields */
+  userName?: string;
+  userDisplayName?: string;
+  suggestedLoginName?: string;
+  existingLogins?: Array<{ id: string; name: string; username: string; hasPasskey: boolean }>;
+  defaultLoginId?: string | null;
+  /** Get mode fields */
+  candidates?: PasskeyCandidateSummary[];
   at: number;
 }
 
@@ -208,7 +322,21 @@ export type BgMessage =
   | { type: 'DISMISS_PENDING_SAVE'; id: string; neverForHost?: boolean }
   | { type: 'GET_NEVER_SAVE_HOSTS' }
   | { type: 'REMOVE_NEVER_SAVE_HOST'; host: string }
-  | { type: 'OPEN_POPOUT'; view?: 'login' | 'save' | 'vault' };
+  | { type: 'OPEN_POPOUT'; view?: 'login' | 'save' | 'vault' }
+  | { type: 'PASSKEY_CREATE'; requestId: string; options: SerializedPasskeyCreateOptions }
+  | { type: 'PASSKEY_GET'; requestId: string; options: SerializedPasskeyGetOptions }
+  | { type: 'PASSKEY_ABORT'; requestId: string }
+  | { type: 'GET_PENDING_PASSKEY' }
+  | {
+      type: 'RESOLVE_PENDING_PASSKEY';
+      requestId: string;
+      decision: 'approve' | 'fallback' | 'cancel';
+      /** Create mode: attach to existing loginId, or null to create new login with `loginName`. */
+      loginId?: string | null;
+      loginName?: string;
+      /** Get mode: selected credentialId */
+      credentialId?: string;
+    };
 
 export type ContentAction =
   | 'AUTOFILL_LOGIN'

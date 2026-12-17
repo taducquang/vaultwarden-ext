@@ -27,8 +27,15 @@ export function buildManifest(target: Target, version: string): Record<string, u
       {
         matches: ['http://*/*', 'https://*/*'],
         js: ['content.js'],
-        run_at: 'document_idle',
+        run_at: 'document_start',
         all_frames: true,
+      },
+      {
+        matches: ['http://*/*', 'https://*/*'],
+        js: ['passkey.js'],
+        run_at: 'document_start',
+        all_frames: true,
+        world: 'MAIN',
       },
     ],
     commands: {
@@ -53,13 +60,13 @@ export function buildManifest(target: Target, version: string): Record<string, u
 
   if (target === 'chrome') {
     base.background = { service_worker: 'background.js' };
-    base.minimum_chrome_version = '110';
+    base.minimum_chrome_version = '111';
   } else {
     base.background = { scripts: ['background.js'] };
     base.browser_specific_settings = {
       gecko: {
         id: 'vaultwarden-clean@taducquang.dev',
-        strict_min_version: '115.0',
+        strict_min_version: '128.0',
         update_url: 'https://github.com/taducquang/vaultwarden-ext/releases/latest/download/updates.json',
         data_collection_permissions: { required: ['none'] },
       },

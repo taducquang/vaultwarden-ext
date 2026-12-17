@@ -5,11 +5,13 @@ import {
   CipherType,
   KdfType,
   UriMatchType,
+  type DecryptedFido2Credential,
   type DecryptedFolder,
   type DecryptedLogin,
   type KdfConfig,
   type LoginInput,
   type RawCipher,
+  type RawFido2Credential,
   type RawFolder,
 } from './types';
 
@@ -240,6 +242,35 @@ export async function decryptCipher(
       match: (u.match ?? null) as UriMatchType | null,
     })),
   );
+  const rawFido2 = Array.isArray(login.fido2Credentials) ? login.fido2Credentials : [];
+  const fido2Credentials: DecryptedFido2Credential[] = (
+    await Promise.all(
+      rawFido2.map(async (c): Promise<DecryptedFido2Credential | null> => {
+        const credentialId = await tryDecrypt(c.credentialId, key!);
+        const keyValue = await tryDecrypt(c.keyValue, key!);
+        const rpId = await tryDecrypt(c.rpId, key!);
+        if (!credentialId || !keyValue || !rpId) return null;
+        const counterStr = await tryDecrypt(c.counter, key!);
+        const discoverableStr = await tryDecrypt(c.discoverable, key!);
+        const parsedCounter = Number.parseInt(counterStr, 10);
+        return {
+          credentialId,
+          keyType: (await tryDecrypt(c.keyType, key!)) || 'public-key',
+          keyAlgorithm: (await tryDecrypt(c.keyAlgorithm, key!)) || 'ECDSA',
+          keyCurve: (await tryDecrypt(c.keyCurve, key!)) || 'P-256',
+          keyValue,
+          rpId,
+          rpName: await tryDecrypt(c.rpName, key!),
+          userHandle: await tryDecrypt(c.userHandle, key!),
+          userName: await tryDecrypt(c.userName, key!),
+          userDisplayName: await tryDecrypt(c.userDisplayName, key!),
+          counter: Number.isFinite(parsedCounter) ? parsedCounter : 0,
+          discoverable: discoverableStr.toLowerCase() !== 'false',
+          creationDate: typeof c.creationDate === 'string' && c.creationDate ? c.creationDate : new Date().toISOString(),
+        };
+      }),
+    )
+  ).filter((x): x is DecryptedFido2Credential => x !== null);
   return {
     id: raw.id,
     name: await tryDecrypt(raw.name, key),
@@ -248,6 +279,7 @@ export async function decryptCipher(
     totp: await tryDecrypt(login.totp, key),
     notes: await tryDecrypt(raw.notes, key),
     uris: uris.filter((u) => u.uri),
+    ...(fido2Credentials.length > 0 ? { fido2Credentials } : {}),
     folderId: raw.folderId ?? null,
     organizationId: raw.organizationId ?? null,
     favorite: !!raw.favorite,
@@ -288,6 +320,38 @@ export async function encryptLoginPayload(
   if (base.organizationId === '') base.organizationId = null;
   if (base.id === '') delete base.id;
 
+  const encryptedFido2: RawFido2Credential[] | undefined =
+    input.fido2Credentials !== undefined
+      ? await Promise.all(
+          input.fido2Credentials.map(async (c) => ({
+            credentialId: await encryptString(c.credentialId, key),
+            keyType: await encryptString(c.keyType || 'public-key', key),
+            keyAlgorithm: await encryptString(c.keyAlgorithm || 'ECDSA', key),
+            keyCurve: await encryptString(c.keyCurve || 'P-256', key),
+            keyValue: await encryptString(c.keyValue, key),
+            rpId: await encryptString(c.rpId, key),
+            userHandle: await e(c.userHandle),
+            userName: await e(c.userName),
+            counter: await encryptString(String(c.counter ?? 0), key),
+            rpName: await e(c.rpName),
+            userDisplayName: await e(c.userDisplayName),
+            discoverable: await encryptString(c.discoverable ? 'true' : 'false', key),
+            creationDate: c.creationDate || new Date().toISOString(),
+          })),
+        )
+      : undefined;
+
+  const loginPayload: Record<string, unknown> = {
+    ...existingLogin,
+    username: await e(input.username),
+    password: await e(input.password),
+    totp: await e(input.totp),
+    uris,
+  };
+  if (encryptedFido2 !== undefined) {
+    loginPayload.fido2Credentials = encryptedFido2;
+  }
+
   const payload: Record<string, unknown> = {
     ...base,
     type: CipherType.Login,
@@ -295,13 +359,7 @@ export async function encryptLoginPayload(
     favorite: input.favorite,
     name: await encryptString(input.name.trim() || '(no name)', key),
     notes: await e(input.notes),
-    login: {
-      ...existingLogin,
-      username: await e(input.username),
-      password: await e(input.password),
-      totp: await e(input.totp),
-      uris,
-    },
+    login: loginPayload,
   };
   if (encryptedFor) payload.encryptedFor = encryptedFor;
   return payload;

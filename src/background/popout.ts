@@ -7,12 +7,17 @@ function getApi(): typeof chrome | undefined {
 
 const POPOUT_TAB_KEY = 'vwPopoutTabId';
 const SAVE_POPUP_WIN_KEY = 'vwSavePopupWindowId';
+const PASSKEY_POPUP_WIN_KEY = 'vwPasskeyPopupWindowId';
 const SAVE_POPUP_WIDTH = 380;
 const SAVE_POPUP_HEIGHT = 390;
+const PASSKEY_POPUP_WIDTH = 400;
+const PASSKEY_POPUP_HEIGHT = 430;
 
 let memTabId: number | null = null;
 let memSaveWindowId: number | null = null;
+let memPasskeyWindowId: number | null = null;
 let savePopupInFlight: Promise<boolean> | null = null;
+let passkeyPopupInFlight: Promise<boolean> | null = null;
 
 async function getSessionNumber(key: string, mem: number | null): Promise<number | null> {
   const api = getApi();
@@ -58,6 +63,16 @@ async function getStoredSaveWindowId(): Promise<number | null> {
 async function setStoredSaveWindowId(id: number | null): Promise<void> {
   memSaveWindowId = id;
   await setSessionNumber(SAVE_POPUP_WIN_KEY, id);
+}
+
+async function getStoredPasskeyWindowId(): Promise<number | null> {
+  memPasskeyWindowId = await getSessionNumber(PASSKEY_POPUP_WIN_KEY, memPasskeyWindowId);
+  return memPasskeyWindowId;
+}
+
+async function setStoredPasskeyWindowId(id: number | null): Promise<void> {
+  memPasskeyWindowId = id;
+  await setSessionNumber(PASSKEY_POPUP_WIN_KEY, id);
 }
 
 /**
@@ -225,4 +240,98 @@ export async function closeSavePromptPopup(): Promise<void> {
 export async function clearSavePopupWindowId(windowId: number): Promise<void> {
   const current = await getStoredSaveWindowId();
   if (current === windowId) await setStoredSaveWindowId(null);
+}
+
+async function openPasskeyPopupInternal(requestId: string, anchorWindowId?: number): Promise<boolean> {
+  const api = getApi();
+  if (!api?.windows?.create || !api?.runtime?.getURL) return false;
+  const url = api.runtime.getURL(
+    `popup/index.html?window=1&popup=1&view=passkey&req=${encodeURIComponent(requestId)}`,
+  );
+
+  const existingWinId = await getStoredPasskeyWindowId();
+  if (existingWinId !== null && api.windows.get) {
+    try {
+      const win = await api.windows.get(existingWinId, { populate: true });
+      if (win?.id !== undefined) {
+        const firstTab = win.tabs?.[0];
+        if (firstTab?.id !== undefined && firstTab.url !== url && api.tabs?.update) {
+          await api.tabs.update(firstTab.id, { url });
+        }
+        if (api.windows.update) {
+          await api.windows.update(win.id, { focused: true, drawAttention: true }).catch(() => undefined);
+        }
+        return true;
+      }
+    } catch {
+      await setStoredPasskeyWindowId(null);
+    }
+  }
+
+  const bounds = await computeSavePopupBounds(anchorWindowId);
+  const baseOpts: chrome.windows.CreateData = {
+    url,
+    type: 'popup',
+    width: PASSKEY_POPUP_WIDTH,
+    height: PASSKEY_POPUP_HEIGHT,
+    focused: true,
+  };
+
+  try {
+    const created = await api.windows.create(bounds ? { ...baseOpts, ...bounds } : baseOpts);
+    if (created?.id !== undefined) {
+      await setStoredPasskeyWindowId(created.id);
+      return true;
+    }
+  } catch {
+    if (bounds) {
+      try {
+        const created = await api.windows.create(baseOpts);
+        if (created?.id !== undefined) {
+          await setStoredPasskeyWindowId(created.id);
+          return true;
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  return false;
+}
+
+export async function openPasskeyPopup(requestId: string, anchorWindowId?: number): Promise<boolean> {
+  if (passkeyPopupInFlight) {
+    await passkeyPopupInFlight.catch(() => false);
+  }
+  const run = openPasskeyPopupInternal(requestId, anchorWindowId);
+  passkeyPopupInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (passkeyPopupInFlight === run) passkeyPopupInFlight = null;
+  }
+}
+
+export async function closePasskeyPopup(): Promise<void> {
+  const id = await getStoredPasskeyWindowId();
+  if (id === null) return;
+  await setStoredPasskeyWindowId(null);
+  const api = getApi();
+  if (api?.windows?.remove) {
+    try {
+      await api.windows.remove(id);
+    } catch {
+      /* window may already be closed */
+    }
+  }
+}
+
+/** Returns true if the removed window was our tracked passkey popup window. */
+export async function clearPasskeyPopupWindowId(windowId: number): Promise<boolean> {
+  const current = await getStoredPasskeyWindowId();
+  if (current === windowId) {
+    await setStoredPasskeyWindowId(null);
+    return true;
+  }
+  return false;
 }

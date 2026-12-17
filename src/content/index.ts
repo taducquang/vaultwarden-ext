@@ -1,5 +1,12 @@
 import { ext } from '../shared/browser';
-import type { BgMessage, ContentMessage, ContentResult } from '../shared/types';
+import type {
+  BgMessage,
+  ContentMessage,
+  ContentResult,
+  PasskeyBridgeReply,
+  SerializedPasskeyCreateOptions,
+  SerializedPasskeyGetOptions,
+} from '../shared/types';
 import {
   autofillLogin,
   copyToClipboard,
@@ -143,6 +150,48 @@ if (!w[flag]) {
     },
     { capture: true, passive: true },
   );
+
+  // Relay passkey requests between MAIN-world interceptor (passkey.js) and background service worker.
+  const PASSKEY_REQ = 'VW_EXT_PASSKEY_REQ_V1';
+  const PASSKEY_ACK = 'VW_EXT_PASSKEY_ACK_V1';
+  const PASSKEY_RES = 'VW_EXT_PASSKEY_RES_V1';
+  const PASSKEY_ABORT = 'VW_EXT_PASSKEY_ABORT_V1';
+
+  window.addEventListener('message', (event: MessageEvent) => {
+    if (event.source !== window) return;
+    const data = event.data as Record<string, unknown> | null;
+    if (!data || typeof data !== 'object') return;
+    const requestId = typeof data.requestId === 'string' ? data.requestId : '';
+    if (!requestId) return;
+
+    if (data.channel === PASSKEY_ABORT) {
+      notifyBg({ type: 'PASSKEY_ABORT', requestId });
+      return;
+    }
+
+    if (data.channel !== PASSKEY_REQ) return;
+    const kind = data.kind;
+    if (kind !== 'create' && kind !== 'get') return;
+
+    // Immediately acknowledge receipt so passkey.js knows the extension bridge is alive.
+    window.postMessage({ channel: PASSKEY_ACK, requestId }, '*');
+
+    const msg: BgMessage =
+      kind === 'create'
+        ? { type: 'PASSKEY_CREATE', requestId, options: data.options as SerializedPasskeyCreateOptions }
+        : { type: 'PASSKEY_GET', requestId, options: data.options as SerializedPasskeyGetOptions };
+
+    void (async () => {
+      let reply: PasskeyBridgeReply = { action: 'fallback' };
+      try {
+        const res = (await ext.runtime.sendMessage(msg)) as PasskeyBridgeReply | undefined;
+        if (res && typeof res === 'object' && 'action' in res) reply = res;
+      } catch {
+        reply = { action: 'fallback' };
+      }
+      window.postMessage({ channel: PASSKEY_RES, requestId, reply }, '*');
+    })();
+  });
 
   const currentTarget = (preferContextTarget = false): Element | null => {
     if (preferContextTarget) {
