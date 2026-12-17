@@ -15,12 +15,14 @@ type Editing = { login: DecryptedLogin | null } | null;
 
 const params = new URLSearchParams(window.location.search);
 const IS_STANDALONE = params.get('window') === '1';
+const IS_POPUP_WINDOW = params.get('popup') === '1';
 const INITIAL_VIEW = params.get('view') ?? '';
 
 export function App() {
   const [state, setState] = useState<PublicState | null>(null);
   const [update, setUpdate] = useState<UpdateState | null>(null);
   const [pendingSave, setPendingSave] = useState<PendingSavePrompt | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const [tab, setTab] = useState<Tab>('vault');
   const [logins, setLogins] = useState<DecryptedLogin[]>([]);
   const [folders, setFolders] = useState<DecryptedFolder[]>([]);
@@ -31,7 +33,8 @@ export function App() {
   const [updateMsg, setUpdateMsg] = useState('');
 
   useEffect(() => {
-    if (IS_STANDALONE) document.documentElement.classList.add('standalone');
+    if (IS_POPUP_WINDOW) document.documentElement.classList.add('popup-window');
+    else if (IS_STANDALONE) document.documentElement.classList.add('standalone');
   }, []);
 
   const loadVault = useCallback(async () => {
@@ -48,12 +51,13 @@ export function App() {
       rpc({ type: 'GET_UPDATE_STATE' }),
       rpc({ type: 'GET_PENDING_SAVE' }),
     ]);
-    if (r.state) {
-      setState(r.state);
-      if (r.state.status === 'unlocked') await loadVault();
-    }
     if (u.update) setUpdate(u.update);
     if (p.ok) setPendingSave(p.pendingSave ?? null);
+    if (r.state) setState(r.state);
+    setLoaded(true);
+    if (r.state?.status === 'unlocked' && !(IS_POPUP_WINDOW && INITIAL_VIEW === 'save')) {
+      await loadVault();
+    }
   }, [loadVault]);
 
   useEffect(() => {
@@ -79,6 +83,14 @@ export function App() {
     }
   }, [state, poppingOut, openPopout]);
 
+  // If this compact popup window was opened solely for a save prompt and the
+  // prompt was already handled or expired, close cleanly instead of showing the full vault.
+  useEffect(() => {
+    if (loaded && IS_POPUP_WINDOW && INITIAL_VIEW === 'save' && state?.status === 'unlocked' && !pendingSave) {
+      window.close();
+    }
+  }, [loaded, state, pendingSave]);
+
   if (!state || poppingOut) return <div className="empty">Loading…</div>;
 
   if (state.status !== 'unlocked') {
@@ -98,6 +110,7 @@ export function App() {
   if (IS_STANDALONE && INITIAL_VIEW === 'save' && pendingSave) {
     return (
       <SavePromptCard
+        key={pendingSave.id}
         prompt={pendingSave}
         standalone
         onDone={() => {
@@ -174,6 +187,7 @@ export function App() {
       </div>
       {pendingSave && (
         <SavePromptCard
+          key={pendingSave.id}
           prompt={pendingSave}
           onDone={async (saved) => {
             setPendingSave(null);

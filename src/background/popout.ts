@@ -1,30 +1,63 @@
 import { ext } from '../shared/browser';
 
-const POPOUT_TAB_KEY = 'vwPopoutTabId';
-let memTabId: number | null = null;
+function getApi(): typeof chrome | undefined {
+  const g = globalThis as unknown as { browser?: typeof chrome; chrome?: typeof chrome };
+  return ext ?? g.browser ?? g.chrome;
+}
 
-async function getStoredTabId(): Promise<number | null> {
-  if (ext?.storage?.session) {
+const POPOUT_TAB_KEY = 'vwPopoutTabId';
+const SAVE_POPUP_WIN_KEY = 'vwSavePopupWindowId';
+const SAVE_POPUP_WIDTH = 380;
+const SAVE_POPUP_HEIGHT = 390;
+
+let memTabId: number | null = null;
+let memSaveWindowId: number | null = null;
+let savePopupInFlight: Promise<boolean> | null = null;
+
+async function getSessionNumber(key: string, mem: number | null): Promise<number | null> {
+  const api = getApi();
+  if (api?.storage?.session) {
     try {
-      const r = (await ext.storage.session.get(POPOUT_TAB_KEY)) as Record<string, unknown>;
-      if (typeof r?.[POPOUT_TAB_KEY] === 'number') memTabId = r[POPOUT_TAB_KEY] as number;
+      const r = (await api.storage.session.get(key)) as Record<string, unknown>;
+      if (typeof r?.[key] === 'number') return r[key] as number;
+      if (r && !(key in r)) return null;
     } catch {
       /* fallback */
     }
   }
+  return mem;
+}
+
+async function setSessionNumber(key: string, id: number | null): Promise<void> {
+  const api = getApi();
+  if (api?.storage?.session) {
+    try {
+      if (id === null) await api.storage.session.remove(key);
+      else await api.storage.session.set({ [key]: id });
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+async function getStoredTabId(): Promise<number | null> {
+  memTabId = await getSessionNumber(POPOUT_TAB_KEY, memTabId);
   return memTabId;
 }
 
 async function setStoredTabId(id: number | null): Promise<void> {
   memTabId = id;
-  if (ext?.storage?.session) {
-    try {
-      if (id === null) await ext.storage.session.remove(POPOUT_TAB_KEY);
-      else await ext.storage.session.set({ [POPOUT_TAB_KEY]: id });
-    } catch {
-      /* ignore */
-    }
-  }
+  await setSessionNumber(POPOUT_TAB_KEY, id);
+}
+
+async function getStoredSaveWindowId(): Promise<number | null> {
+  memSaveWindowId = await getSessionNumber(SAVE_POPUP_WIN_KEY, memSaveWindowId);
+  return memSaveWindowId;
+}
+
+async function setStoredSaveWindowId(id: number | null): Promise<void> {
+  memSaveWindowId = id;
+  await setSessionNumber(SAVE_POPUP_WIN_KEY, id);
 }
 
 /**
@@ -32,18 +65,20 @@ async function setStoredTabId(id: number | null): Promise<void> {
  * browser tab so clicking outside or switching tabs never closes it.
  */
 export async function openPopoutWindow(view: 'login' | 'save' | 'vault' = 'login'): Promise<boolean> {
-  const url = ext.runtime.getURL(`popup/index.html?window=1&view=${encodeURIComponent(view)}`);
+  const api = getApi();
+  if (!api?.runtime?.getURL) return false;
+  const url = api.runtime.getURL(`popup/index.html?window=1&view=${encodeURIComponent(view)}`);
 
   const existingId = await getStoredTabId();
-  if (existingId !== null && ext.tabs?.get) {
+  if (existingId !== null && api.tabs?.get) {
     try {
-      const tab = await ext.tabs.get(existingId);
+      const tab = await api.tabs.get(existingId);
       if (tab?.id !== undefined) {
         const updateProps: chrome.tabs.UpdateProperties = { active: true };
         if (tab.url !== url) updateProps.url = url;
-        await ext.tabs.update(tab.id, updateProps);
-        if (tab.windowId !== undefined && ext.windows?.update) {
-          await ext.windows.update(tab.windowId, { focused: true }).catch(() => undefined);
+        await api.tabs.update(tab.id, updateProps);
+        if (tab.windowId !== undefined && api.windows?.update) {
+          await api.windows.update(tab.windowId, { focused: true }).catch(() => undefined);
         }
         return true;
       }
@@ -53,7 +88,7 @@ export async function openPopoutWindow(view: 'login' | 'save' | 'vault' = 'login
   }
 
   try {
-    const tab = await ext.tabs.create({ url, active: true });
+    const tab = await api.tabs.create({ url, active: true });
     if (tab?.id !== undefined) {
       await setStoredTabId(tab.id);
       return true;
@@ -67,4 +102,127 @@ export async function openPopoutWindow(view: 'login' | 'save' | 'vault' = 'login
 export async function clearPopoutTabId(tabId: number): Promise<void> {
   const current = await getStoredTabId();
   if (current === tabId) await setStoredTabId(null);
+}
+
+async function computeSavePopupBounds(
+  anchorWindowId?: number,
+): Promise<{ left: number; top: number } | null> {
+  const api = getApi();
+  if (!api?.windows) return null;
+  try {
+    const anchor =
+      anchorWindowId !== undefined && api.windows.get
+        ? await api.windows.get(anchorWindowId)
+        : api.windows.getLastFocused
+          ? await api.windows.getLastFocused()
+          : null;
+    if (
+      anchor &&
+      typeof anchor.left === 'number' &&
+      typeof anchor.top === 'number' &&
+      typeof anchor.width === 'number'
+    ) {
+      const left = Math.max(0, Math.round(anchor.left + Math.max(0, anchor.width - SAVE_POPUP_WIDTH - 24)));
+      const top = Math.max(0, Math.round(anchor.top + 84));
+      return { left, top };
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+async function openSavePromptPopupInternal(promptId: string, anchorWindowId?: number): Promise<boolean> {
+  const api = getApi();
+  if (!api?.windows?.create || !api?.runtime?.getURL) return false;
+  const url = api.runtime.getURL(
+    `popup/index.html?window=1&popup=1&view=save&prompt=${encodeURIComponent(promptId)}`,
+  );
+
+  // Reuse an already-open save popup window instead of spawning duplicates.
+  const existingWinId = await getStoredSaveWindowId();
+  if (existingWinId !== null && api.windows.get) {
+    try {
+      const win = await api.windows.get(existingWinId, { populate: true });
+      if (win?.id !== undefined) {
+        const firstTab = win.tabs?.[0];
+        if (firstTab?.id !== undefined && firstTab.url !== url && api.tabs?.update) {
+          await api.tabs.update(firstTab.id, { url });
+        }
+        if (api.windows.update) {
+          await api.windows.update(win.id, { focused: true, drawAttention: true }).catch(() => undefined);
+        }
+        return true;
+      }
+    } catch {
+      await setStoredSaveWindowId(null);
+    }
+  }
+
+  const bounds = await computeSavePopupBounds(anchorWindowId);
+  const baseOpts: chrome.windows.CreateData = {
+    url,
+    type: 'popup',
+    width: SAVE_POPUP_WIDTH,
+    height: SAVE_POPUP_HEIGHT,
+    focused: true,
+  };
+
+  try {
+    const created = await api.windows.create(bounds ? { ...baseOpts, ...bounds } : baseOpts);
+    if (created?.id !== undefined) {
+      await setStoredSaveWindowId(created.id);
+      return true;
+    }
+  } catch {
+    if (bounds) {
+      try {
+        const created = await api.windows.create(baseOpts);
+        if (created?.id !== undefined) {
+          await setStoredSaveWindowId(created.id);
+          return true;
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Automatically opens a compact floating browser popup window asking the user
+ * whether to save or update the captured login. Single-flight to avoid
+ * duplicate windows when submit/click/pagehide fire back-to-back.
+ */
+export async function openSavePromptPopup(promptId: string, anchorWindowId?: number): Promise<boolean> {
+  if (savePopupInFlight) {
+    await savePopupInFlight.catch(() => false);
+  }
+  const run = openSavePromptPopupInternal(promptId, anchorWindowId);
+  savePopupInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (savePopupInFlight === run) savePopupInFlight = null;
+  }
+}
+
+export async function closeSavePromptPopup(): Promise<void> {
+  const id = await getStoredSaveWindowId();
+  if (id === null) return;
+  await setStoredSaveWindowId(null);
+  const api = getApi();
+  if (api?.windows?.remove) {
+    try {
+      await api.windows.remove(id);
+    } catch {
+      /* window may already be closed */
+    }
+  }
+}
+
+export async function clearSavePopupWindowId(windowId: number): Promise<void> {
+  const current = await getStoredSaveWindowId();
+  if (current === windowId) await setStoredSaveWindowId(null);
 }

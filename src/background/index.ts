@@ -6,7 +6,13 @@ import { matchLogins } from '../shared/uriMatch';
 import type { BgMessage, PendingSavePrompt } from '../shared/types';
 import { registerCommands } from './commands';
 import { rebuildContextMenu, registerContextMenuClicks } from './contextMenu';
-import { clearPopoutTabId, openPopoutWindow } from './popout';
+import {
+  clearPopoutTabId,
+  clearSavePopupWindowId,
+  closeSavePromptPopup,
+  openPopoutWindow,
+  openSavePromptPopup,
+} from './popout';
 import {
   SAVE_NOTIF_PREFIX,
   SavePromptStore,
@@ -151,6 +157,7 @@ async function acceptPendingSave(
 
   await savePrompts.setPending(null);
   await clearSaveNotification(pending.id);
+  await closeSavePromptPopup();
   const tab = await currentTab();
   if (tab?.id) flashBadge(deps, { tabId: tab.id, url: tab.url ?? '' }, true);
   return saved;
@@ -163,6 +170,7 @@ async function dismissPendingSave(id: string, neverForHost = false) {
     await savePrompts.setPending(null);
   }
   await clearSaveNotification(id);
+  await closeSavePromptPopup();
   await refreshActiveTab();
 }
 
@@ -198,9 +206,10 @@ async function handleCapturedLogin(
   if (prev) await clearSaveNotification(prev.id);
 
   await savePrompts.setPending(prompt);
-  await showSaveNotification(prompt);
   const tabId = sender.tab?.id ?? (await currentTab())?.id;
   if (tabId !== undefined) await refreshBadge(deps, tabId, sender.tab?.url ?? msg.url);
+  const popped = await openSavePromptPopup(prompt.id, sender.tab?.windowId);
+  if (!popped) await showSaveNotification(prompt);
   return prompt;
 }
 
@@ -217,7 +226,7 @@ if (ext.notifications?.onButtonClicked) {
         try {
           await acceptPendingSave(id);
         } catch {
-          await openPopoutWindow('save');
+          if (!(await openSavePromptPopup(id))) await openPopoutWindow('save');
         }
       } else {
         await dismissPendingSave(id, false);
@@ -232,7 +241,7 @@ if (ext.notifications?.onClicked) {
     const id = notifId.slice(SAVE_NOTIF_PREFIX.length);
     void (async () => {
       await clearSaveNotification(id);
-      await openPopoutWindow('save');
+      if (!(await openSavePromptPopup(id))) await openPopoutWindow('save');
     })();
   });
 }
@@ -286,6 +295,11 @@ ext.tabs.onRemoved.addListener((tabId) => {
   void savePrompts.clearTab(tabId);
   void clearPopoutTabId(tabId);
 });
+if (ext.windows?.onRemoved) {
+  ext.windows.onRemoved.addListener((windowId) => {
+    void clearSavePopupWindowId(windowId);
+  });
+}
 ext.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (change.url || change.status === 'complete') {
     void (async () => {
@@ -325,6 +339,7 @@ async function handle(msg: BgMessage, sender: chrome.runtime.MessageSender): Pro
       }
     case 'LOGOUT':
       await savePrompts.setPending(null);
+      await closeSavePromptPopup();
       await sm.logout();
       return { ok: true, state: await sm.getPublicState() };
     case 'SYNC':

@@ -52,6 +52,25 @@ html.standalone #root {
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.35);
 }
 
+html.popup-window, html.popup-window body {
+  width: 100%;
+  height: 100vh;
+  min-width: 320px;
+}
+
+html.popup-window body {
+  display: block;
+  padding: 0;
+  overflow-y: auto;
+  background: var(--bg);
+}
+
+html.popup-window #root {
+  width: 100%;
+  min-height: 100vh;
+  background: var(--bg);
+}
+
 #root { height: 100%; }
 
 .app { display: flex; flex-direction: column; height: 100%; }

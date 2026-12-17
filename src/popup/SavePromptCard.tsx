@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { PendingSavePrompt } from '../shared/types';
 import { rpc } from './rpc';
 
@@ -46,6 +46,10 @@ export function SavePromptCard({
     prompt.mode === 'update'
       ? `Update password for ${prompt.host}?`
       : `Save login for ${prompt.host}?`;
+
+  useEffect(() => {
+    if (standalone) document.title = `${heading} — Vaultwarden`;
+  }, [standalone, heading]);
 
   const form = (
     <form className={standalone ? 'content' : 'save-card'} onSubmit={save}>
