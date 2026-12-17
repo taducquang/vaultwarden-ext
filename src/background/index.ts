@@ -15,6 +15,7 @@ import {
   openSavePromptPopup,
 } from './popout';
 import { PasskeyManager } from './passkeyManager';
+import { BrowserUpdateApplier } from './updateApplier';
 import {
   SAVE_NOTIF_PREFIX,
   SavePromptStore,
@@ -69,7 +70,9 @@ const passkeyManager = new PasskeyManager({
     })();
   },
 });
-let stagedUpdateVersion: string | null = null;
+const updateApplier = new BrowserUpdateApplier({
+  getCurrentVersion: () => ext.runtime.getManifest().version,
+});
 
 const updater = new UpdateManager({
   storage,
@@ -81,39 +84,11 @@ const updater = new UpdateManager({
   },
 });
 
-async function applyBrowserUpdate(): Promise<{ ok: boolean; error?: string }> {
-  if (stagedUpdateVersion) {
-    setTimeout(() => ext.runtime.reload(), 150);
-    return { ok: true };
-  }
+async function applyBrowserUpdate(): Promise<{ ok: boolean; message?: string; error?: string }> {
   if (typeof ext.runtime.requestUpdateCheck !== 'function') {
     return { ok: false, error: 'In-browser auto-update is not available for unpacked installs.' };
   }
-  try {
-    const res = await new Promise<{ status: string; version?: string }>((resolve, reject) => {
-      try {
-        const maybePromise = ext.runtime.requestUpdateCheck((status, details) => {
-          resolve({ status, version: details?.version });
-        }) as unknown as Promise<{ status: string; version?: string }> | undefined;
-        if (maybePromise && typeof maybePromise.then === 'function') {
-          maybePromise.then(resolve, reject);
-        }
-      } catch (e) {
-        reject(e);
-      }
-    });
-    if (res.status === 'update_available') {
-      stagedUpdateVersion = res.version ?? 'latest';
-      setTimeout(() => ext.runtime.reload(), 150);
-      return { ok: true };
-    }
-    if (res.status === 'throttled') {
-      return { ok: false, error: 'Browser throttled update checks. Open chrome://extensions and click Update.' };
-    }
-    return { ok: false, error: 'No CRX update ready yet. Try again shortly or click Update in chrome://extensions.' };
-  } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : 'Update check failed' };
-  }
+  return await updateApplier.apply();
 }
 
 async function refreshActiveTab() {
@@ -259,11 +234,12 @@ if (ext.notifications?.onClicked) {
 
 if (ext.runtime.onUpdateAvailable) {
   ext.runtime.onUpdateAvailable.addListener((details) => {
-    stagedUpdateVersion = details.version;
+    void updateApplier.onUpdateAvailable(details.version);
   });
 }
 
 ext.runtime.onInstalled.addListener(() => {
+  void updateApplier.clearState();
   void ext.alarms.create(SYNC_ALARM, { periodInMinutes: 15 });
   void ext.alarms.create(UPDATE_ALARM, { periodInMinutes: 360 });
   void refreshActiveTab();

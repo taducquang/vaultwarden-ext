@@ -75,10 +75,10 @@ export function SettingsView({
       return;
     }
     setApplying(true);
-    setUpdateMsg('');
+    setUpdateMsg('Downloading update…');
     const r = await rpc({ type: 'APPLY_UPDATE' });
     setApplying(false);
-    setUpdateMsg(r.ok ? 'Installing update and reloading…' : r.error ?? 'Update failed');
+    setUpdateMsg(r.ok ? r.message ?? 'Installing update and reloading…' : r.error ?? 'Update failed');
   };
 
   const toggleAutoCheck = async (enabled: boolean) => {

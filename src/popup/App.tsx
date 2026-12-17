@@ -178,10 +178,10 @@ export function App() {
       return;
     }
     setUpdating(true);
-    setUpdateMsg('');
+    setUpdateMsg('Downloading update…');
     const r = await rpc({ type: 'APPLY_UPDATE' });
     setUpdating(false);
-    if (r.ok) setUpdateMsg('Updating…');
+    if (r.ok) setUpdateMsg(r.message ?? 'Updating…');
     else setUpdateMsg(r.error ?? 'Update failed');
   };
 

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { BrowserUpdateApplier } from '../src/background/updateApplier';
 import { UpdateManager } from '../src/background/updateManager';
 import { MemoryKvStore, Storage } from '../src/shared/storage';
 import {
@@ -172,5 +173,120 @@ describe('UpdateManager', () => {
     installedVersion = '1.2.0';
     const afterUpgrade = await mgr.getState();
     expect(afterUpgrade.updateAvailable).toBe(false);
+  });
+});
+
+describe('BrowserUpdateApplier (Chromium 2-phase CRX staging)', () => {
+  function makeSession() {
+    const map = new Map<string, unknown>();
+    return {
+      map,
+      sessionGet: async (k: string) => map.get(k),
+      sessionSet: async (k: string, v: unknown) => {
+        map.set(k, v);
+      },
+      sessionRemove: async (k: string) => {
+        map.delete(k);
+      },
+    };
+  }
+
+  it('waits for onUpdateAvailable before calling reload() so a single click installs the new version', async () => {
+    const session = makeSession();
+    const reload = vi.fn();
+    let triggerStaged!: () => void;
+
+    const applier = new BrowserUpdateApplier({
+      getCurrentVersion: () => '1.3.6',
+      requestUpdateCheck: async () => {
+        // Chromium returns update_available BEFORE the CRX finishes downloading
+        triggerStaged = () => {
+          void applier.onUpdateAvailable('1.3.7');
+        };
+        return { status: 'update_available', version: '1.3.7' };
+      },
+      reload,
+      ...session,
+      waitTimeoutMs: 5000,
+      reloadDelayMs: 10,
+    });
+
+    const applyPromise = applier.apply();
+    // Wait a tick — requestUpdateCheck has resolved, but onUpdateAvailable has NOT fired yet
+    await new Promise((r) => setTimeout(r, 30));
+    expect(reload).not.toHaveBeenCalled();
+
+    // Now Chromium finishes downloading & staging the CRX and fires onUpdateAvailable
+    triggerStaged();
+    const res = await applyPromise;
+    expect(res.ok).toBe(true);
+    expect(res.message).toContain('1.3.7');
+
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  });
+
+  it('remembers staged updates across service-worker restart via session storage and clears after onInstalled', async () => {
+    const session = makeSession();
+    const reload = vi.fn();
+    const requestUpdateCheck = vi.fn(async () => ({ status: 'no_update' }));
+
+    // Service worker #1 receives onUpdateAvailable in the background
+    const worker1 = new BrowserUpdateApplier({
+      getCurrentVersion: () => '1.3.6',
+      requestUpdateCheck,
+      reload,
+      ...session,
+      reloadDelayMs: 5,
+    });
+    await worker1.onUpdateAvailable('1.3.7');
+    expect(reload).not.toHaveBeenCalled();
+
+    // Service worker #2 wakes up later and user clicks Update -> reloads immediately without requestUpdateCheck
+    const worker2 = new BrowserUpdateApplier({
+      getCurrentVersion: () => '1.3.6',
+      requestUpdateCheck,
+      reload,
+      ...session,
+      reloadDelayMs: 5,
+    });
+    const res = await worker2.apply();
+    expect(res.ok).toBe(true);
+    expect(requestUpdateCheck).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+
+    // After upgrade finishes (now running 1.3.7), clearState/version check ensures stale state does not re-reload
+    await worker2.clearState();
+    const worker3 = new BrowserUpdateApplier({
+      getCurrentVersion: () => '1.3.7',
+      requestUpdateCheck,
+      reload,
+      ...session,
+      reloadDelayMs: 5,
+    });
+    const resAfter = await worker3.apply();
+    expect(resAfter.ok).toBe(false);
+    expect(requestUpdateCheck).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reload prematurely if download takes longer than waitTimeoutMs, and auto-reloads once staged later', async () => {
+    const session = makeSession();
+    const reload = vi.fn();
+    const applier = new BrowserUpdateApplier({
+      getCurrentVersion: () => '1.3.6',
+      requestUpdateCheck: async () => ({ status: 'update_available', version: '1.3.7' }),
+      reload,
+      ...session,
+      waitTimeoutMs: 30,
+      reloadDelayMs: 5,
+    });
+
+    const res = await applier.apply();
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/downloading/i);
+    expect(reload).not.toHaveBeenCalled();
+
+    // Download eventually completes -> auto-reload kicks in cleanly
+    await applier.onUpdateAvailable('1.3.7');
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
   });
 });

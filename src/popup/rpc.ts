@@ -11,6 +11,7 @@ import type { PublicState } from '../background/sessionManager';
 
 export interface RpcResult {
   ok: boolean;
+  message?: string;
   error?: string;
   twoFactor?: boolean;
   providers?: number[];
