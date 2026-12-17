@@ -69,7 +69,9 @@ export function SettingsView({
   const applyUpdate = async () => {
     if (!update) return;
     if (!update.canAutoUpdate) {
-      void ext.tabs.create({ url: update.downloadUrl });
+      // Navigating directly to a .crx URL triggers CRX_REQUIRED_PROOF_MISSING unless
+      // extension-mime-request-handling is enabled; open the release page on Chromium.
+      void ext.tabs.create({ url: isFirefox ? update.downloadUrl : update.releaseUrl });
       return;
     }
     setApplying(true);
@@ -155,7 +157,7 @@ export function SettingsView({
               ? 'Auto-updates are active via GitHub updates.xml. Your browser updates automatically, or click Update to apply immediately.'
               : isFirefox
                 ? 'Firefox checks GitHub updates.json automatically when installed from the .xpi release.'
-                : 'Unpacked builds cannot self-update. Install the signed .crx release (enable Developer mode on extensions page and drag the .crx in) to enable 1-click auto-updates.'}
+                : 'Unpacked builds cannot self-update. Save the signed .crx release (right-click -> Save link as), enable Developer mode on the extensions page, and drag the .crx in to enable 1-click auto-updates.'}
           </div>
         </div>
       )}

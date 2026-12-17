@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { PublicState } from '../background/sessionManager';
-import { ext } from '../shared/browser';
+import { ext, isFirefox } from '../shared/browser';
 import type { DecryptedFolder, DecryptedLogin, PendingSavePrompt, UpdateState } from '../shared/types';
 import { GeneratorView } from './GeneratorView';
 import { ItemEditor } from './ItemEditor';
@@ -135,7 +135,7 @@ export function App() {
   const triggerUpdate = async () => {
     if (!update) return;
     if (!update.canAutoUpdate) {
-      void ext.tabs.create({ url: update.downloadUrl });
+      void ext.tabs.create({ url: isFirefox ? update.downloadUrl : update.releaseUrl });
       return;
     }
     setUpdating(true);

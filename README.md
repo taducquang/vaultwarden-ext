@@ -28,9 +28,14 @@ npm run build        # -> dist/chrome and dist/firefox
 
 **Helium (with automatic updates from GitHub Releases)** – install the signed `.crx` directly (works on Windows, macOS and Linux without enterprise policies):
 
-1. Download `vaultwarden-ext-vX.Y.Z-chrome.crx` from the [latest release](https://github.com/taducquang/vaultwarden-ext/releases/latest).
-2. Open `helium://extensions`, enable **Developer mode**, and remove any old unpacked copy.
-3. Drag and drop the `.crx` onto `helium://extensions` and click **Add extension** (or enable `helium://flags/#extension-mime-request-handling` → *Always prompt for install* to install `.crx` links in one click).
+- **1-click install (recommended):**
+  1. Open `helium://flags/#extension-mime-request-handling`, set it to **Always prompt for install**, and **Relaunch** Helium.
+  2. Remove any old unpacked copy in `helium://extensions`.
+  3. Click `vaultwarden-ext-vX.Y.Z-chrome.crx` in the [latest release](https://github.com/taducquang/vaultwarden-ext/releases/latest) and click **Add extension**.
+- **Or drag-and-drop (without changing flags):**
+  1. **Right-click** `vaultwarden-ext-vX.Y.Z-chrome.crx` in the [latest release](https://github.com/taducquang/vaultwarden-ext/releases/latest) → **Save link as…** (left-clicking without the flag above triggers Chromium's `CRX_REQUIRED_PROOF_MISSING` check).
+  2. Open `helium://extensions`, enable **Developer mode**, and remove any old unpacked copy.
+  3. Drag and drop the saved `.crx` onto `helium://extensions` (wait for the **Drop to install** overlay) and click **Add extension**.
 
 Helium reads the CRX's built-in `update_url` (`updates.xml`) and auto-updates in-place on every new release (or immediately via **Update** in the popup / `helium://extensions`). For domain-joined enterprise Windows fleets, `scripts/install-helium-windows.ps1` is also available.
 
