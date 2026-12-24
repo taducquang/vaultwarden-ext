@@ -8,16 +8,21 @@ function getApi(): typeof chrome | undefined {
 const POPOUT_TAB_KEY = 'vwPopoutTabId';
 const SAVE_POPUP_WIN_KEY = 'vwSavePopupWindowId';
 const PASSKEY_POPUP_WIN_KEY = 'vwPasskeyPopupWindowId';
+const HTTP_AUTH_POPUP_WIN_KEY = 'vwHttpAuthPopupWindowId';
 const SAVE_POPUP_WIDTH = 380;
 const SAVE_POPUP_HEIGHT = 390;
 const PASSKEY_POPUP_WIDTH = 400;
 const PASSKEY_POPUP_HEIGHT = 430;
+const HTTP_AUTH_POPUP_WIDTH = 400;
+const HTTP_AUTH_POPUP_HEIGHT = 440;
 
 let memTabId: number | null = null;
 let memSaveWindowId: number | null = null;
 let memPasskeyWindowId: number | null = null;
+let memHttpAuthWindowId: number | null = null;
 let savePopupInFlight: Promise<boolean> | null = null;
 let passkeyPopupInFlight: Promise<boolean> | null = null;
+let httpAuthPopupInFlight: Promise<boolean> | null = null;
 
 async function getSessionNumber(key: string, mem: number | null): Promise<number | null> {
   const api = getApi();
@@ -73,6 +78,16 @@ async function getStoredPasskeyWindowId(): Promise<number | null> {
 async function setStoredPasskeyWindowId(id: number | null): Promise<void> {
   memPasskeyWindowId = id;
   await setSessionNumber(PASSKEY_POPUP_WIN_KEY, id);
+}
+
+async function getStoredHttpAuthWindowId(): Promise<number | null> {
+  memHttpAuthWindowId = await getSessionNumber(HTTP_AUTH_POPUP_WIN_KEY, memHttpAuthWindowId);
+  return memHttpAuthWindowId;
+}
+
+async function setStoredHttpAuthWindowId(id: number | null): Promise<void> {
+  memHttpAuthWindowId = id;
+  await setSessionNumber(HTTP_AUTH_POPUP_WIN_KEY, id);
 }
 
 /**
@@ -331,6 +346,100 @@ export async function clearPasskeyPopupWindowId(windowId: number): Promise<boole
   const current = await getStoredPasskeyWindowId();
   if (current === windowId) {
     await setStoredPasskeyWindowId(null);
+    return true;
+  }
+  return false;
+}
+
+async function openHttpAuthPopupInternal(requestId: string, anchorWindowId?: number): Promise<boolean> {
+  const api = getApi();
+  if (!api?.windows?.create || !api?.runtime?.getURL) return false;
+  const url = api.runtime.getURL(
+    `popup/index.html?window=1&popup=1&view=httpauth&req=${encodeURIComponent(requestId)}`,
+  );
+
+  const existingWinId = await getStoredHttpAuthWindowId();
+  if (existingWinId !== null && api.windows.get) {
+    try {
+      const win = await api.windows.get(existingWinId, { populate: true });
+      if (win?.id !== undefined) {
+        const firstTab = win.tabs?.[0];
+        if (firstTab?.id !== undefined && firstTab.url !== url && api.tabs?.update) {
+          await api.tabs.update(firstTab.id, { url });
+        }
+        if (api.windows.update) {
+          await api.windows.update(win.id, { focused: true, drawAttention: true }).catch(() => undefined);
+        }
+        return true;
+      }
+    } catch {
+      await setStoredHttpAuthWindowId(null);
+    }
+  }
+
+  const bounds = await computeSavePopupBounds(anchorWindowId);
+  const baseOpts: chrome.windows.CreateData = {
+    url,
+    type: 'popup',
+    width: HTTP_AUTH_POPUP_WIDTH,
+    height: HTTP_AUTH_POPUP_HEIGHT,
+    focused: true,
+  };
+
+  try {
+    const created = await api.windows.create(bounds ? { ...baseOpts, ...bounds } : baseOpts);
+    if (created?.id !== undefined) {
+      await setStoredHttpAuthWindowId(created.id);
+      return true;
+    }
+  } catch {
+    if (bounds) {
+      try {
+        const created = await api.windows.create(baseOpts);
+        if (created?.id !== undefined) {
+          await setStoredHttpAuthWindowId(created.id);
+          return true;
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  return false;
+}
+
+export async function openHttpAuthPopup(requestId: string, anchorWindowId?: number): Promise<boolean> {
+  if (httpAuthPopupInFlight) {
+    await httpAuthPopupInFlight.catch(() => false);
+  }
+  const run = openHttpAuthPopupInternal(requestId, anchorWindowId);
+  httpAuthPopupInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (httpAuthPopupInFlight === run) httpAuthPopupInFlight = null;
+  }
+}
+
+export async function closeHttpAuthPopup(): Promise<void> {
+  const id = await getStoredHttpAuthWindowId();
+  if (id === null) return;
+  await setStoredHttpAuthWindowId(null);
+  const api = getApi();
+  if (api?.windows?.remove) {
+    try {
+      await api.windows.remove(id);
+    } catch {
+      /* window may already be closed */
+    }
+  }
+}
+
+/** Returns true if the removed window was our tracked HTTP Auth popup window. */
+export async function clearHttpAuthPopupWindowId(windowId: number): Promise<boolean> {
+  const current = await getStoredHttpAuthWindowId();
+  if (current === windowId) {
+    await setStoredHttpAuthWindowId(null);
     return true;
   }
   return false;

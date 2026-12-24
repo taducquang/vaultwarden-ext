@@ -3,6 +3,7 @@ import type {
   BgMessage,
   DecryptedFolder,
   DecryptedLogin,
+  PendingHttpAuthPrompt,
   PendingPasskeyPrompt,
   PendingSavePrompt,
   UpdateState,
@@ -24,6 +25,8 @@ export interface RpcResult {
   update?: UpdateState;
   pendingSave?: PendingSavePrompt | null;
   pendingPasskey?: PendingPasskeyPrompt | null;
+  pendingHttpAuth?: PendingHttpAuthPrompt | null;
+  hasNext?: boolean;
   neverSaveHosts?: string[];
 }
 

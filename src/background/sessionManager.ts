@@ -107,6 +107,10 @@ export class SessionManager {
     return this.session?.status === 'unlocked';
   }
 
+  getServerUrl(): string {
+    return this.session?.serverUrl ?? '';
+  }
+
   getLogins(): DecryptedLogin[] {
     return this.isUnlocked() ? this.vault.logins : [];
   }

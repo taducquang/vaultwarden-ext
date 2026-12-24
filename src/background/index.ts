@@ -1,4 +1,4 @@
-import { ext } from '../shared/browser';
+import { ext, isFirefox } from '../shared/browser';
 import { VaultAuthError, VaultTwoFactorRequiredError } from '../shared/api';
 import { api } from '../shared/api';
 import { ExtensionKvStore, Storage } from '../shared/storage';
@@ -7,6 +7,7 @@ import type { BgMessage, PendingSavePrompt } from '../shared/types';
 import { registerCommands } from './commands';
 import { rebuildContextMenu, registerContextMenuClicks } from './contextMenu';
 import {
+  clearHttpAuthPopupWindowId,
   clearPasskeyPopupWindowId,
   clearPopoutTabId,
   clearSavePopupWindowId,
@@ -14,6 +15,7 @@ import {
   openPopoutWindow,
   openSavePromptPopup,
 } from './popout';
+import { HttpAuthManager } from './httpAuthManager';
 import { PasskeyManager } from './passkeyManager';
 import { BrowserUpdateApplier } from './updateApplier';
 import {
@@ -68,6 +70,22 @@ const passkeyManager = new PasskeyManager({
       const tab = await currentTab();
       if (tab?.id) flashBadge(deps, { tabId: tab.id, url: tab.url ?? '' }, true);
     })();
+  },
+});
+const httpAuthManager = new HttpAuthManager({
+  sm,
+  storage,
+  onAuthSuccess: async (cap) => {
+    await handleCapturedLogin(
+      {
+        type: 'CAPTURE_LOGIN',
+        url: cap.captureUrl,
+        title: cap.realm || cap.host,
+        username: cap.username,
+        password: cap.password,
+      },
+      { tab: { id: cap.tabId, windowId: cap.windowId, url: cap.url } as chrome.tabs.Tab },
+    );
   },
 });
 const updateApplier = new BrowserUpdateApplier({
@@ -203,6 +221,75 @@ async function handleCapturedLogin(
 registerContextMenuClicks(deps);
 registerCommands(deps);
 
+const HTTP_AUTH_FILTER: chrome.webRequest.RequestFilter = { urls: ['http://*/*', 'https://*/*'] };
+if (ext.webRequest?.onAuthRequired) {
+  if (isFirefox) {
+    ext.webRequest.onAuthRequired.addListener(
+      (details) => httpAuthManager.handleAuthRequired(details),
+      HTTP_AUTH_FILTER,
+      ['blocking'],
+    );
+  } else {
+    ext.webRequest.onAuthRequired.addListener(
+      (details, callback) => {
+        httpAuthManager.handleAuthRequired(details).then(
+          (res) => callback?.(res),
+          () => callback?.({}),
+        );
+      },
+      HTTP_AUTH_FILTER,
+      ['asyncBlocking'],
+    );
+  }
+}
+if (ext.webRequest?.onSendHeaders) {
+  const sendHeadersExtra: string[] = ['requestHeaders'];
+  const extraHeadersOpt = (
+    ext.webRequest as unknown as { OnSendHeadersOptions?: { EXTRA_HEADERS?: string } }
+  ).OnSendHeadersOptions?.EXTRA_HEADERS;
+  if (!isFirefox && extraHeadersOpt) sendHeadersExtra.push(extraHeadersOpt);
+  ext.webRequest.onSendHeaders.addListener(
+    (details) => httpAuthManager.handleSendHeaders(details),
+    HTTP_AUTH_FILTER,
+    sendHeadersExtra,
+  );
+}
+if (ext.webRequest?.onResponseStarted) {
+  ext.webRequest.onResponseStarted.addListener(
+    (details) => {
+      void httpAuthManager.handleResponse(details, false);
+    },
+    HTTP_AUTH_FILTER,
+  );
+}
+if (ext.webRequest?.onBeforeRedirect) {
+  ext.webRequest.onBeforeRedirect.addListener(
+    (details) => {
+      void httpAuthManager.handleResponse(details, false);
+    },
+    HTTP_AUTH_FILTER,
+  );
+}
+if (ext.webRequest?.onCompleted) {
+  ext.webRequest.onCompleted.addListener(
+    (details) => {
+      void httpAuthManager.handleResponse(details, true);
+    },
+    HTTP_AUTH_FILTER,
+  );
+}
+if (ext.webRequest?.onErrorOccurred) {
+  ext.webRequest.onErrorOccurred.addListener(
+    (details) => httpAuthManager.handleError(details.requestId),
+    HTTP_AUTH_FILTER,
+  );
+}
+if (ext.runtime?.onConnect) {
+  ext.runtime.onConnect.addListener(() => {
+    /* keepalive port while HTTP auth prompt window is open */
+  });
+}
+
 if (ext.notifications?.onButtonClicked) {
   ext.notifications.onButtonClicked.addListener((notifId, btnIndex) => {
     if (!notifId.startsWith(SAVE_NOTIF_PREFIX)) return;
@@ -281,6 +368,7 @@ ext.tabs.onRemoved.addListener((tabId) => {
   void tabState.clearTab(tabId);
   void savePrompts.clearTab(tabId);
   void clearPopoutTabId(tabId);
+  httpAuthManager.handleTabClosed(tabId);
 });
 if (ext.windows?.onRemoved) {
   ext.windows.onRemoved.addListener((windowId) => {
@@ -288,6 +376,9 @@ if (ext.windows?.onRemoved) {
     void (async () => {
       if (await clearPasskeyPopupWindowId(windowId)) {
         await passkeyManager.handlePopupWindowClosed();
+      }
+      if (await clearHttpAuthPopupWindowId(windowId)) {
+        await httpAuthManager.handlePopupWindowClosed();
       }
     })();
   });
@@ -333,6 +424,7 @@ async function handle(msg: BgMessage, sender: chrome.runtime.MessageSender): Pro
       await savePrompts.setPending(null);
       await closeSavePromptPopup();
       await passkeyManager.abort();
+      await httpAuthManager.abortAll();
       await sm.logout();
       return { ok: true, state: await sm.getPublicState() };
     case 'SYNC':
@@ -414,6 +506,10 @@ async function handle(msg: BgMessage, sender: chrome.runtime.MessageSender): Pro
       return { ok: true, pendingPasskey: passkeyManager.getPendingPrompt() };
     case 'RESOLVE_PENDING_PASSKEY':
       return await passkeyManager.resolveDecision(msg);
+    case 'GET_PENDING_HTTP_AUTH':
+      return { ok: true, pendingHttpAuth: httpAuthManager.getPendingPrompt() };
+    case 'RESOLVE_PENDING_HTTP_AUTH':
+      return await httpAuthManager.resolveDecision(msg);
   }
 }
 

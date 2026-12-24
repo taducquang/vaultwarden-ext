@@ -38,7 +38,17 @@ describe.each(['chrome', 'firefox'] as const)('%s build', (target) => {
   });
 
   it('has the needed permissions', () => {
-    expect(m.permissions).toEqual(expect.arrayContaining(['storage', 'contextMenus', 'scripting', 'alarms', 'activeTab']));
+    expect(m.permissions).toEqual(
+      expect.arrayContaining([
+        'storage',
+        'contextMenus',
+        'scripting',
+        'alarms',
+        'activeTab',
+        'webRequest',
+        'webRequestAuthProvider',
+      ]),
+    );
   });
 
   it('popup html references only files that were built', () => {

@@ -4,11 +4,13 @@ import { ext, isFirefox } from '../shared/browser';
 import type {
   DecryptedFolder,
   DecryptedLogin,
+  PendingHttpAuthPrompt,
   PendingPasskeyPrompt,
   PendingSavePrompt,
   UpdateState,
 } from '../shared/types';
 import { GeneratorView } from './GeneratorView';
+import { HttpAuthPromptCard } from './HttpAuthPromptCard';
 import { ItemEditor } from './ItemEditor';
 import { LoginView } from './LoginView';
 import { PasskeyPromptCard } from './PasskeyPromptCard';
@@ -30,6 +32,7 @@ export function App() {
   const [update, setUpdate] = useState<UpdateState | null>(null);
   const [pendingSave, setPendingSave] = useState<PendingSavePrompt | null>(null);
   const [pendingPasskey, setPendingPasskey] = useState<PendingPasskeyPrompt | null>(null);
+  const [pendingHttpAuth, setPendingHttpAuth] = useState<PendingHttpAuthPrompt | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [tab, setTab] = useState<Tab>('vault');
   const [logins, setLogins] = useState<DecryptedLogin[]>([]);
@@ -54,20 +57,22 @@ export function App() {
   }, []);
 
   const refresh = useCallback(async () => {
-    const [r, u, p, pk] = await Promise.all([
+    const [r, u, p, pk, ha] = await Promise.all([
       rpc({ type: 'GET_STATE' }),
       rpc({ type: 'GET_UPDATE_STATE' }),
       rpc({ type: 'GET_PENDING_SAVE' }),
       rpc({ type: 'GET_PENDING_PASSKEY' }),
+      rpc({ type: 'GET_PENDING_HTTP_AUTH' }),
     ]);
     if (u.update) setUpdate(u.update);
     if (p.ok) setPendingSave(p.pendingSave ?? null);
     if (pk.ok) setPendingPasskey(pk.pendingPasskey ?? null);
+    if (ha.ok) setPendingHttpAuth(ha.pendingHttpAuth ?? null);
     if (r.state) setState(r.state);
     setLoaded(true);
     if (
       r.state?.status === 'unlocked' &&
-      !(IS_POPUP_WINDOW && (INITIAL_VIEW === 'save' || INITIAL_VIEW === 'passkey'))
+      !(IS_POPUP_WINDOW && (INITIAL_VIEW === 'save' || INITIAL_VIEW === 'passkey' || INITIAL_VIEW === 'httpauth'))
     ) {
       await loadVault();
     }
@@ -96,13 +101,14 @@ export function App() {
     }
   }, [state, poppingOut, openPopout]);
 
-  // If this compact popup window was opened solely for a save/passkey prompt and the
+  // If this compact popup window was opened solely for a save/passkey/httpauth prompt and the
   // prompt was already handled or expired, close cleanly instead of showing the full vault.
   useEffect(() => {
     if (!loaded || !IS_POPUP_WINDOW || state?.status !== 'unlocked') return;
     if (INITIAL_VIEW === 'save' && !pendingSave) window.close();
     if (INITIAL_VIEW === 'passkey' && !pendingPasskey) window.close();
-  }, [loaded, state, pendingSave, pendingPasskey]);
+    if (INITIAL_VIEW === 'httpauth' && !pendingHttpAuth) window.close();
+  }, [loaded, state, pendingSave, pendingPasskey, pendingHttpAuth]);
 
   if (!state || poppingOut) return <div className="empty">Loading…</div>;
 
@@ -115,6 +121,23 @@ export function App() {
         onDone={(s) => {
           setState(s);
           void loadVault();
+        }}
+      />
+    );
+  }
+
+  if (IS_STANDALONE && INITIAL_VIEW === 'httpauth' && pendingHttpAuth) {
+    return (
+      <HttpAuthPromptCard
+        key={pendingHttpAuth.requestId}
+        prompt={pendingHttpAuth}
+        onDone={(hasNext) => {
+          if (hasNext) {
+            void refresh();
+          } else {
+            setPendingHttpAuth(null);
+            window.close();
+          }
         }}
       />
     );

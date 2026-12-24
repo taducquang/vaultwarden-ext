@@ -15,6 +15,7 @@ A small, fast browser extension for [Vaultwarden](https://github.com/dani-garcia
 - **Keyboard shortcuts** – fully customizable (see below).
 - **TOTP** – SHA-1/256/512, Base32 secrets and `otpauth://` URIs, live countdown in the popup.
 - **Passkeys (WebAuthn / FIDO2)** – automatically prompts in a floating popup window to create or sign in with Bitwarden/Vaultwarden-compatible passkeys (`login.fido2Credentials`), with one-click fallback to the browser's hardware key / QR dialog.
+- **HTTP Basic Auth pop-up sign-in & save** – intercepts browser HTTP auth challenges (`401`) in a compact floating popup (with one-click fallback to the native prompt), lets you pick saved logins or enter new credentials, and offers to save/update them after authentication succeeds.
 - **Add / edit / delete logins** from the popup (fields the UI does not know about are preserved on edit).
 - **Password & passphrase generator** – options are shared by the popup, the context menu and the shortcut.
 - **KDFs** – PBKDF2-SHA256 and Argon2id. 2FA sign-in with authenticator app / email code.

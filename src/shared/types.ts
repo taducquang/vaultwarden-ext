@@ -268,6 +268,25 @@ export interface PendingPasskeyPrompt {
   at: number;
 }
 
+export interface HttpAuthCandidateSummary {
+  loginId: string;
+  name: string;
+  username: string;
+}
+
+export interface PendingHttpAuthPrompt {
+  requestId: string;
+  url: string;
+  host: string;
+  realm: string;
+  scheme: string;
+  candidates: HttpAuthCandidateSummary[];
+  prefillUsername?: string;
+  errorMessage?: string;
+  attempt: number;
+  at: number;
+}
+
 export interface UpdateState {
   currentVersion: string;
   latestVersion: string | null;
@@ -336,6 +355,15 @@ export type BgMessage =
       loginName?: string;
       /** Get mode: selected credentialId */
       credentialId?: string;
+    }
+  | { type: 'GET_PENDING_HTTP_AUTH' }
+  | {
+      type: 'RESOLVE_PENDING_HTTP_AUTH';
+      requestId: string;
+      decision: 'submit' | 'fallback' | 'cancel';
+      loginId?: string;
+      username?: string;
+      password?: string;
     };
 
 export type ContentAction =
