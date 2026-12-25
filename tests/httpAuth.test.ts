@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   HttpAuthManager,
@@ -678,5 +680,12 @@ describe('HTTP Auth popup window helpers', () => {
 
     await closeHttpAuthPopup();
     expect(mocks.removeWindow).toHaveBeenCalledWith(201);
+  });
+});
+
+describe('popup radio choice styles', () => {
+  it('resets width on radio inputs so labels inside .passkey-choice are never crushed', () => {
+    const css = readFileSync(join(__dirname, '..', 'src', 'popup', 'styles.css'), 'utf8');
+    expect(css).toMatch(/input\[type=['"]radio['"]\][^{]*\{[^}]*width:\s*auto/);
   });
 });
