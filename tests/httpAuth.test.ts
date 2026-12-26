@@ -21,7 +21,11 @@ import type { DecryptedLogin } from '../src/shared/types';
 import { FakeVaultwarden } from './helpers/fakeServer';
 
 function authDetails(
-  overrides: Partial<chrome.webRequest.WebAuthenticationChallengeDetails> = {},
+  overrides: Partial<chrome.webRequest.WebAuthenticationChallengeDetails> & {
+    initiator?: string;
+    documentUrl?: string;
+    originUrl?: string;
+  } = {},
 ): chrome.webRequest.WebAuthenticationChallengeDetails {
   return {
     requestId: 'req-1',
@@ -497,7 +501,7 @@ describe('HttpAuthManager end-to-end', () => {
     expect(mgr.getPendingPrompt()).toBeNull();
   });
 
-  it('captures passive Authorization: Basic headers on success, skips 401/error/own-server, and dedupes', async () => {
+  it('never captures unchallenged Authorization: Basic headers (e.g. Binance -> api.saasexch.co or cached replays)', async () => {
     const { server, storage, sm } = await createUnlockedEnv();
     await sm.login({ serverUrl: server.url, email: server.email, masterPassword: server.password });
 
@@ -512,7 +516,209 @@ describe('HttpAuthManager end-to-end', () => {
       },
     });
 
-    // Own Vaultwarden server header -> ignored
+    // Third-party JS API call with hardcoded Basic Auth client key (Binance -> api.saasexch.co)
+    mgr.handleSendHeaders(
+      sendHeadersDetails({
+        requestId: 'binance-saas-1',
+        url: 'https://api.saasexch.co/v1/event',
+        type: 'xmlhttprequest',
+        requestHeaders: [
+          { name: 'Authorization', value: encodeBasic('1285184811', 'mwwWSlynDvu0dmzqOWt4HmkHafh6defk') },
+        ],
+      }),
+    );
+    await mgr.handleResponse({ requestId: 'binance-saas-1', statusCode: 200 }, true);
+
+    // First-party unchallenged Authorization: Basic header (telemetry or cached Basic Auth replay)
+    mgr.handleSendHeaders(
+      sendHeadersDetails({
+        requestId: 'cached-1',
+        url: 'https://design.xn--yia.net/api/me',
+        type: 'xmlhttprequest',
+        requestHeaders: [{ name: 'Authorization', value: encodeBasic('open-design', 'cached-token') }],
+      }),
+    );
+    await mgr.handleResponse({ requestId: 'cached-1', statusCode: 200 }, true);
+
+    expect(captures).toHaveLength(0);
+  });
+
+  it('captures Authorization: Basic headers only after native-dialog fallback and handles retries/errors/redirects/dedupe', async () => {
+    const { server, storage, sm } = await createUnlockedEnv();
+    await sm.login({ serverUrl: server.url, email: server.email, masterPassword: server.password });
+
+    const captures: HttpAuthSuccessCapture[] = [];
+    const openPopup = vi.fn(async () => true);
+    const getTabWindowId = vi.fn(async () => 42);
+    const mgr = new HttpAuthManager({
+      sm,
+      storage,
+      openPopup,
+      closePopup: vi.fn(async () => undefined),
+      getTabWindowId,
+      onAuthSuccess: (c) => {
+        captures.push(c);
+      },
+    });
+
+    // 1. User chooses native browser prompt ("fallback") -> wrong pw -> 401 retry -> right pw -> 200
+    const pFb = mgr.handleAuthRequired(authDetails({ requestId: 'fb-ok-1' }));
+    await vi.waitFor(() => expect(mgr.getPendingPrompt()?.requestId).toBe('fb-ok-1'));
+    await mgr.resolveDecision({ requestId: 'fb-ok-1', decision: 'fallback' });
+    expect(await pFb).toEqual({});
+
+    // Attempt 1 with wrong password, then 401 retry (both handleResponse and bypassed handleAuthRequired)
+    mgr.handleSendHeaders(
+      sendHeadersDetails({
+        requestId: 'fb-ok-1',
+        url: 'https://design.xn--yia.net/',
+        type: 'main_frame',
+        requestHeaders: [{ name: 'authorization', value: encodeBasic('open-design', 'wrong-pw') }],
+      }),
+    );
+    await mgr.handleResponse({ requestId: 'fb-ok-1', statusCode: 401 }, false);
+    expect(await mgr.handleAuthRequired(authDetails({ requestId: 'fb-ok-1' }))).toEqual({});
+
+    // Attempt 2 with wrong password cleared directly by bypassed handleAuthRequired retry
+    mgr.handleSendHeaders(
+      sendHeadersDetails({
+        requestId: 'fb-ok-1',
+        url: 'https://design.xn--yia.net/',
+        type: 'main_frame',
+        requestHeaders: [{ name: 'Authorization', value: encodeBasic('open-design', 'wrong-pw-2') }],
+      }),
+    );
+    expect(await mgr.handleAuthRequired(authDetails({ requestId: 'fb-ok-1' }))).toEqual({});
+
+    // Attempt 3 with right password -> 200 OK -> captured once with realm, captureUrl, and windowId
+    mgr.handleSendHeaders(
+      sendHeadersDetails({
+        requestId: 'fb-ok-1',
+        url: 'https://design.xn--yia.net/api/me',
+        type: 'xmlhttprequest',
+        requestHeaders: [{ name: 'Authorization', value: encodeBasic('open-design', 'right-pw') }],
+      }),
+    );
+    await mgr.handleResponse({ requestId: 'fb-ok-1', statusCode: 200 }, true);
+    expect(captures).toHaveLength(1);
+    expect(captures[0]).toMatchObject({
+      captureUrl: 'https://design.xn--yia.net',
+      host: 'design.xn--yia.net',
+      realm: 'OpenDesign',
+      username: 'open-design',
+      password: 'right-pw',
+      windowId: 42,
+    });
+
+    // Subsequent browser-cached Basic Auth request on a new requestId -> NOT captured
+    mgr.handleSendHeaders(
+      sendHeadersDetails({
+        requestId: 'cached-after-1',
+        url: 'https://design.xn--yia.net/api/me',
+        requestHeaders: [{ name: 'Authorization', value: encodeBasic('open-design', 'another-pw') }],
+      }),
+    );
+    await mgr.handleResponse({ requestId: 'cached-after-1', statusCode: 200 }, true);
+    expect(captures).toHaveLength(1);
+
+    // 2. openPopup returns false -> automatic native fallback -> captures on 200
+    openPopup.mockResolvedValueOnce(false);
+    const pAuto = mgr.handleAuthRequired(authDetails({ requestId: 'fb-auto-1' }));
+    expect(await pAuto).toEqual({});
+    mgr.handleSendHeaders(
+      sendHeadersDetails({
+        requestId: 'fb-auto-1',
+        url: 'https://design.xn--yia.net/',
+        type: 'main_frame',
+        requestHeaders: [{ name: 'Authorization', value: encodeBasic('open-design', 'auto-pw') }],
+      }),
+    );
+    await mgr.handleResponse({ requestId: 'fb-auto-1', statusCode: 200 }, true);
+    expect(captures).toHaveLength(2);
+    expect(captures[1]).toMatchObject({
+      captureUrl: 'https://design.xn--yia.net',
+      realm: 'OpenDesign',
+      username: 'open-design',
+      password: 'auto-pw',
+      windowId: 42,
+    });
+
+    // Duplicate within dedupe window -> ignored
+    openPopup.mockResolvedValueOnce(false);
+    await mgr.handleAuthRequired(authDetails({ requestId: 'fb-dup-1' }));
+    mgr.handleSendHeaders(
+      sendHeadersDetails({
+        requestId: 'fb-dup-1',
+        url: 'https://design.xn--yia.net/',
+        type: 'main_frame',
+        requestHeaders: [{ name: 'Authorization', value: encodeBasic('open-design', 'auto-pw') }],
+      }),
+    );
+    await mgr.handleResponse({ requestId: 'fb-dup-1', statusCode: 200 }, true);
+    expect(captures).toHaveLength(2);
+
+    // 3. Network error -> cleared, never captured
+    openPopup.mockResolvedValueOnce(false);
+    await mgr.handleAuthRequired(authDetails({ requestId: 'fb-err-1' }));
+    mgr.handleSendHeaders(
+      sendHeadersDetails({
+        requestId: 'fb-err-1',
+        url: 'https://design.xn--yia.net/',
+        type: 'main_frame',
+        requestHeaders: [{ name: 'Authorization', value: encodeBasic('open-design', 'err-pw') }],
+      }),
+    );
+    mgr.handleError('fb-err-1');
+    await mgr.handleResponse({ requestId: 'fb-err-1', statusCode: 200 }, true);
+    expect(captures).toHaveLength(2);
+
+    // 4. Final 401 cancel -> cleared, never captured
+    openPopup.mockResolvedValueOnce(false);
+    await mgr.handleAuthRequired(authDetails({ requestId: 'fb-cancel-1' }));
+    mgr.handleSendHeaders(
+      sendHeadersDetails({
+        requestId: 'fb-cancel-1',
+        url: 'https://design.xn--yia.net/',
+        type: 'main_frame',
+        requestHeaders: [{ name: 'Authorization', value: encodeBasic('open-design', 'cancel-pw') }],
+      }),
+    );
+    await mgr.handleResponse({ requestId: 'fb-cancel-1', statusCode: 401 }, true);
+    mgr.handleSendHeaders(
+      sendHeadersDetails({
+        requestId: 'fb-cancel-1',
+        url: 'https://design.xn--yia.net/',
+        type: 'main_frame',
+        requestHeaders: [{ name: 'Authorization', value: encodeBasic('open-design', 'after-cancel') }],
+      }),
+    );
+    await mgr.handleResponse({ requestId: 'fb-cancel-1', statusCode: 200 }, true);
+    expect(captures).toHaveLength(2);
+
+    // 5. Cross-origin redirect on same requestId -> never captured
+    openPopup.mockResolvedValueOnce(false);
+    await mgr.handleAuthRequired(authDetails({ requestId: 'fb-redir-1' }));
+    mgr.handleSendHeaders(
+      sendHeadersDetails({
+        requestId: 'fb-redir-1',
+        url: 'https://other.example.com/callback',
+        type: 'main_frame',
+        requestHeaders: [{ name: 'Authorization', value: encodeBasic('u', 'cross-origin-pw') }],
+      }),
+    );
+    await mgr.handleResponse({ requestId: 'fb-redir-1', statusCode: 302 }, false);
+    mgr.handleSendHeaders(
+      sendHeadersDetails({
+        requestId: 'fb-redir-1',
+        url: 'https://design.xn--yia.net/',
+        type: 'main_frame',
+        requestHeaders: [{ name: 'Authorization', value: encodeBasic('u', 'after-redir-pw') }],
+      }),
+    );
+    await mgr.handleResponse({ requestId: 'fb-redir-1', statusCode: 200 }, true);
+    expect(captures).toHaveLength(2);
+
+    // 6. Own Vaultwarden server origin -> ignored
     mgr.handleSendHeaders(
       sendHeadersDetails({
         requestId: 'own-1',
@@ -521,53 +727,106 @@ describe('HttpAuthManager end-to-end', () => {
       }),
     );
     await mgr.handleResponse({ requestId: 'own-1', statusCode: 200 }, true);
-    expect(captures).toHaveLength(0);
+    expect(captures).toHaveLength(2);
+  });
 
-    // 401 response -> never captured
-    mgr.handleSendHeaders(
-      sendHeadersDetails({
-        requestId: 'bad-1',
-        requestHeaders: [{ name: 'authorization', value: encodeBasic('open-design', 'bad') }],
-      }),
-    );
-    await mgr.handleResponse({ requestId: 'bad-1', statusCode: 401 }, true);
-    expect(captures).toHaveLength(0);
+  it('ignores cross-origin subresource/subframe onAuthRequired challenges while allowing main_frame and same-origin subresources', async () => {
+    const { server, storage, sm } = await createUnlockedEnv();
+    await sm.login({ serverUrl: server.url, email: server.email, masterPassword: server.password });
 
-    // Network error -> cleared, never captured
-    mgr.handleSendHeaders(
-      sendHeadersDetails({
-        requestId: 'err-1',
-        requestHeaders: [{ name: 'Authorization', value: encodeBasic('open-design', 'err-pw') }],
-      }),
-    );
-    mgr.handleError('err-1');
-    await mgr.handleResponse({ requestId: 'err-1', statusCode: 200 }, true);
-    expect(captures).toHaveLength(0);
-
-    // Valid 200 -> captured with clean origin URL (subresource path stripped)
-    mgr.handleSendHeaders(
-      sendHeadersDetails({
-        requestId: 'ok-1',
-        requestHeaders: [{ name: 'Authorization', value: encodeBasic('open-design', 'hdr-token') }],
-      }),
-    );
-    await mgr.handleResponse({ requestId: 'ok-1', statusCode: 200 }, true);
-    expect(captures).toHaveLength(1);
-    expect(captures[0]).toMatchObject({
-      captureUrl: 'https://design.xn--yia.net',
-      username: 'open-design',
-      password: 'hdr-token',
+    const openPopup = vi.fn(async () => true);
+    let currentTabUrl = 'https://www.binance.com/en/support/announcement/detail/60289d5c650a4a4096e81b987004b86e';
+    const mgr = new HttpAuthManager({
+      sm,
+      storage,
+      openPopup,
+      closePopup: vi.fn(async () => undefined),
+      getTabUrl: async () => currentTabUrl,
     });
 
-    // Duplicate within dedupe window -> ignored
-    mgr.handleSendHeaders(
-      sendHeadersDetails({
-        requestId: 'ok-2',
-        requestHeaders: [{ name: 'Authorization', value: encodeBasic('open-design', 'hdr-token') }],
+    // Cross-origin xmlhttprequest, image, and sub_frame with initiator
+    for (const type of ['xmlhttprequest', 'image', 'sub_frame'] as const) {
+      expect(
+        await mgr.handleAuthRequired(
+          authDetails({
+            requestId: `xo-${type}`,
+            url: 'https://api.saasexch.co/v1/event',
+            type,
+            initiator: 'https://www.binance.com',
+            challenger: { host: 'api.saasexch.co', port: 443 },
+          }),
+        ),
+      ).toEqual({});
+    }
+
+    // Cross-origin subresource without initiator (blocked via getTabUrl)
+    expect(
+      await mgr.handleAuthRequired(
+        authDetails({
+          requestId: 'xo-taburl',
+          url: 'https://api.saasexch.co/v1/event',
+          type: 'xmlhttprequest',
+          challenger: { host: 'api.saasexch.co', port: 443 },
+        }),
+      ),
+    ).toEqual({});
+
+    // Third-party iframe calling its own origin while tab is Binance (blocked via getTabUrl)
+    expect(
+      await mgr.handleAuthRequired(
+        authDetails({
+          requestId: 'xo-iframe-api',
+          url: 'https://widget.thirdparty.com/api',
+          type: 'xmlhttprequest',
+          initiator: 'https://widget.thirdparty.com',
+          challenger: { host: 'widget.thirdparty.com', port: 443 },
+        }),
+      ),
+    ).toEqual({});
+
+    // Opaque initiator ("null") on a subresource
+    expect(
+      await mgr.handleAuthRequired(
+        authDetails({
+          requestId: 'xo-opaque',
+          url: 'https://api.saasexch.co/v1/event',
+          type: 'xmlhttprequest',
+          initiator: 'null',
+          challenger: { host: 'api.saasexch.co', port: 443 },
+        }),
+      ),
+    ).toEqual({});
+
+    expect(openPopup).not.toHaveBeenCalled();
+
+    // main_frame navigation to another origin MUST still open popup even if tab.url/initiator is Binance
+    const pMain = mgr.handleAuthRequired(
+      authDetails({
+        requestId: 'main-nav-1',
+        url: 'https://design.xn--yia.net/',
+        type: 'main_frame',
+        initiator: 'https://www.binance.com',
       }),
     );
-    await mgr.handleResponse({ requestId: 'ok-2', statusCode: 200 }, true);
-    expect(captures).toHaveLength(1);
+    await vi.waitFor(() => expect(mgr.getPendingPrompt()?.requestId).toBe('main-nav-1'));
+    expect(openPopup).toHaveBeenCalledTimes(1);
+    await mgr.resolveDecision({ requestId: 'main-nav-1', decision: 'cancel' });
+    await pMain;
+
+    // Same-origin xmlhttprequest MUST still open popup
+    currentTabUrl = 'https://design.xn--yia.net/';
+    const pSame = mgr.handleAuthRequired(
+      authDetails({
+        requestId: 'same-xhr-1',
+        url: 'https://design.xn--yia.net/api/me',
+        type: 'xmlhttprequest',
+        initiator: 'https://design.xn--yia.net',
+      }),
+    );
+    await vi.waitFor(() => expect(mgr.getPendingPrompt()?.requestId).toBe('same-xhr-1'));
+    expect(openPopup).toHaveBeenCalledTimes(2);
+    await mgr.resolveDecision({ requestId: 'same-xhr-1', decision: 'cancel' });
+    await pSame;
   });
 });
 

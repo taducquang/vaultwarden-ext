@@ -29,8 +29,25 @@ export interface HttpAuthManagerDeps {
   openPopup?: (requestId: string, anchorWindowId?: number) => Promise<boolean>;
   closePopup?: () => Promise<void>;
   getTabWindowId?: (tabId: number) => Promise<number | undefined>;
+  getTabUrl?: (tabId: number) => Promise<string | undefined>;
   onAuthSuccess?: (capture: HttpAuthSuccessCapture) => Promise<void> | void;
   now?: () => number;
+}
+
+interface TabInfo {
+  windowId?: number;
+  url?: string;
+}
+
+interface NativeAuthFallback {
+  tabId: number;
+  origin: string;
+  host: string;
+  realm: string;
+  scheme: string;
+  captureUrl: string;
+  windowId?: number;
+  at: number;
 }
 
 interface AuthWaiter {
@@ -132,13 +149,23 @@ export function normalizeCaptureUrl(rawUrl: string, resourceType?: string): stri
   return `${parsed.protocol}//${parsed.host}${cleanPath}`;
 }
 
-async function defaultGetTabWindowId(tabId: number): Promise<number | undefined> {
-  if (tabId < 0 || typeof ext === 'undefined' || !ext?.tabs?.get) return undefined;
+function getRequestInitiator(
+  details: chrome.webRequest.WebAuthenticationChallengeDetails,
+): string | undefined {
+  const d = details as { initiator?: string; documentUrl?: string; originUrl?: string };
+  return d.initiator || d.documentUrl || d.originUrl || undefined;
+}
+
+async function defaultGetTabInfo(tabId: number): Promise<TabInfo> {
+  if (tabId < 0 || typeof ext === 'undefined' || !ext?.tabs?.get) return {};
   try {
     const tab = await ext.tabs.get(tabId);
-    return typeof tab?.windowId === 'number' ? tab.windowId : undefined;
+    return {
+      windowId: typeof tab?.windowId === 'number' ? tab.windowId : undefined,
+      url: typeof tab?.url === 'string' && tab.url ? tab.url : undefined,
+    };
   } catch {
-    return undefined;
+    return {};
   }
 }
 
@@ -147,19 +174,33 @@ export class HttpAuthManager {
   private queue: ActiveHttpAuthGroup[] = [];
   private submitted = new Map<string, SubmittedAuthRecord>();
   private observedBasic = new Map<string, SubmittedAuthRecord>();
+  private nativeAuthFallbacks = new Map<string, NativeAuthFallback>();
   private bypassedRequests = new Set<string>();
   private recentSuccesses = new Map<string, number>();
+  private hasPersistedSubmitted: boolean | null = null;
   private sessionChain: Promise<void> = Promise.resolve();
 
   private openPopup: (requestId: string, anchorWindowId?: number) => Promise<boolean>;
   private closePopup: () => Promise<void>;
-  private getTabWindowId: (tabId: number) => Promise<number | undefined>;
+  private getTabInfo: (tabId: number) => Promise<TabInfo>;
   private now: () => number;
 
   constructor(private deps: HttpAuthManagerDeps) {
     this.openPopup = deps.openPopup ?? openHttpAuthPopup;
     this.closePopup = deps.closePopup ?? closeHttpAuthPopup;
-    this.getTabWindowId = deps.getTabWindowId ?? defaultGetTabWindowId;
+    if (deps.getTabWindowId || deps.getTabUrl) {
+      const getWindowId = deps.getTabWindowId;
+      const getUrl = deps.getTabUrl;
+      this.getTabInfo = async (tabId: number) => {
+        const [windowId, url] = await Promise.all([
+          getWindowId ? getWindowId(tabId) : Promise.resolve(undefined),
+          getUrl ? getUrl(tabId) : Promise.resolve(undefined),
+        ]);
+        return { windowId, url };
+      };
+    } else {
+      this.getTabInfo = defaultGetTabInfo;
+    }
     this.now = deps.now ?? (() => Date.now());
   }
 
@@ -212,6 +253,37 @@ export class HttpAuthManager {
     }
   }
 
+  private pruneNativeFallbacks(now: number): void {
+    for (const [k, v] of this.nativeAuthFallbacks) {
+      if (now - v.at >= OBSERVED_TTL_MS) this.nativeAuthFallbacks.delete(k);
+    }
+    while (this.nativeAuthFallbacks.size > MAX_OBSERVED_ENTRIES) {
+      const oldest = this.nativeAuthFallbacks.keys().next().value;
+      if (oldest === undefined) break;
+      this.nativeAuthFallbacks.delete(oldest);
+    }
+  }
+
+  private registerNativeFallback(group: ActiveHttpAuthGroup): void {
+    const now = this.now();
+    this.pruneNativeFallbacks(now);
+    for (const w of group.waiters) {
+      this.bypassedRequests.add(w.requestId);
+      const parsed = parseUrl(w.url);
+      if (!parsed) continue;
+      this.nativeAuthFallbacks.set(w.requestId, {
+        tabId: w.tabId,
+        origin: `${parsed.protocol}//${parsed.host}`,
+        host: group.prompt.host,
+        realm: group.prompt.realm,
+        scheme: group.prompt.scheme,
+        captureUrl: w.captureUrl,
+        windowId: group.windowId,
+        at: now,
+      });
+    }
+  }
+
   private pruneSuccesses(now: number): void {
     for (const [k, at] of this.recentSuccesses) {
       if (now - at >= SUCCESS_DEDUPE_TTL_MS) this.recentSuccesses.delete(k);
@@ -223,12 +295,14 @@ export class HttpAuthManager {
     this.pruneSubmittedMemory(now);
     for (const rec of records) this.submitted.set(rec.requestId, rec);
     if (!this.hasSessionStorage()) return;
+    if (records.length > 0) this.hasPersistedSubmitted = true;
     await this.queueSessionOp(async () => {
       const map = await this.loadSubmittedSessionMap();
       for (const [k, v] of Object.entries(map)) {
         if (now - v.at >= SUBMITTED_TTL_MS) delete map[k];
       }
       for (const rec of records) map[rec.requestId] = rec;
+      this.hasPersistedSubmitted = Object.keys(map).length > 0;
       await this.saveSubmittedSessionMap(map);
     });
   }
@@ -237,7 +311,7 @@ export class HttpAuthManager {
     const now = this.now();
     let hit: SubmittedAuthRecord | null = this.submitted.get(requestId) ?? null;
     this.submitted.delete(requestId);
-    if (this.hasSessionStorage()) {
+    if (this.hasSessionStorage() && (hit !== null || this.hasPersistedSubmitted !== false)) {
       await this.queueSessionOp(async () => {
         const map = await this.loadSubmittedSessionMap();
         if (!hit && map[requestId]) hit = map[requestId];
@@ -252,6 +326,7 @@ export class HttpAuthManager {
             changed = true;
           }
         }
+        this.hasPersistedSubmitted = Object.keys(map).length > 0;
         if (changed) await this.saveSubmittedSessionMap(map);
       });
     }
@@ -261,6 +336,7 @@ export class HttpAuthManager {
 
   private async clearAllSubmitted(): Promise<void> {
     this.submitted.clear();
+    this.hasPersistedSubmitted = false;
     if (!this.hasSessionStorage()) return;
     await this.queueSessionOp(async () => {
       await this.saveSubmittedSessionMap({});
@@ -298,6 +374,7 @@ export class HttpAuthManager {
     }
     if (!opened && this.active === group) {
       this.active = null;
+      this.registerNativeFallback(group);
       this.resolveWaiters(group.waiters, {});
       if (!this.startNextQueued() && closeIfExhausted) {
         try {
@@ -317,17 +394,36 @@ export class HttpAuthManager {
   async handleAuthRequired(
     details: chrome.webRequest.WebAuthenticationChallengeDetails,
   ): Promise<chrome.webRequest.BlockingResponse> {
-    if (details.isProxy || details.tabId < 0 || this.bypassedRequests.has(details.requestId)) {
+    if (details.isProxy || details.tabId < 0) {
+      return {};
+    }
+    if (this.bypassedRequests.has(details.requestId)) {
+      this.observedBasic.delete(details.requestId);
       return {};
     }
     const parsed = parseUrl(details.url);
     if (!parsed) return {};
+
+    // Ignore cross-origin subresource/subframe auth challenges (browsers natively suppress them),
+    // while leaving main_frame navigations alone because tab.url/initiator can still be the previous page.
+    const isSubresource = Boolean(details.type && details.type !== 'main_frame');
+    if (isSubresource) {
+      const initiator = getRequestInitiator(details);
+      if (initiator && !isSameOrigin(details.url, initiator)) {
+        return {};
+      }
+    }
 
     await this.deps.sm.hydrate();
     if (!this.deps.sm.isUnlocked()) return {};
 
     const serverUrl = this.deps.sm.getServerUrl();
     if (serverUrl && isSameOrigin(details.url, serverUrl)) return {};
+
+    const tabInfo = isSubresource ? await this.getTabInfo(details.tabId) : null;
+    if (isSubresource && tabInfo?.url && !isSameOrigin(details.url, tabInfo.url)) {
+      return {};
+    }
 
     // Always consume any prior submitted record & observed header on a 401 retry
     // so rejected credentials can never be saved later.
@@ -365,7 +461,7 @@ export class HttpAuthManager {
       }
     }
 
-    const windowId = await this.getTabWindowId(details.tabId);
+    const windowId = (tabInfo ?? (await this.getTabInfo(details.tabId))).windowId;
 
     // Re-check coalescing after async lookups in case a parallel challenge arrived meanwhile.
     const racedGroup = this.findGroupByChallengeKey(challengeKey);
@@ -493,7 +589,7 @@ export class HttpAuthManager {
     this.active = null;
     const hasNext = this.queue.length > 0;
     if (args.decision === 'fallback') {
-      for (const w of cur.waiters) this.bypassedRequests.add(w.requestId);
+      this.registerNativeFallback(cur);
     }
     try {
       if (!hasNext) {
@@ -512,8 +608,14 @@ export class HttpAuthManager {
 
   handleSendHeaders(details: chrome.webRequest.WebRequestHeadersDetails): void {
     if (details.tabId < 0 || !details.requestHeaders || this.submitted.has(details.requestId)) return;
+    const now = this.now();
+    this.pruneNativeFallbacks(now);
+    const fallback = this.nativeAuthFallbacks.get(details.requestId);
+    if (!fallback) return;
+
     const parsed = parseUrl(details.url);
     if (!parsed) return;
+    if (`${parsed.protocol}//${parsed.host}` !== fallback.origin) return;
     const serverUrl = this.deps.sm.getServerUrl();
     if (serverUrl && isSameOrigin(details.url, serverUrl)) return;
 
@@ -522,16 +624,16 @@ export class HttpAuthManager {
     const creds = parseBasicAuthHeader(authHeader.value);
     if (!creds || !creds.password) return;
 
-    const now = this.now();
     this.pruneObservedMemory(now);
     this.observedBasic.set(details.requestId, {
       requestId: details.requestId,
-      tabId: details.tabId,
+      tabId: fallback.tabId,
+      windowId: fallback.windowId,
       url: details.url,
-      captureUrl: normalizeCaptureUrl(details.url, details.type),
-      host: parsed.host,
-      realm: '',
-      scheme: 'Basic',
+      captureUrl: fallback.captureUrl,
+      host: fallback.host,
+      realm: fallback.realm,
+      scheme: fallback.scheme,
       username: creds.username,
       password: creds.password,
       attempt: 1,
@@ -548,6 +650,7 @@ export class HttpAuthManager {
       if (isFinal) {
         await this.takeSubmitted(details.requestId);
         this.bypassedRequests.delete(details.requestId);
+        this.nativeAuthFallbacks.delete(details.requestId);
       }
       return;
     }
@@ -555,6 +658,7 @@ export class HttpAuthManager {
     const sub = await this.takeSubmitted(details.requestId);
     const obs = this.observedBasic.get(details.requestId) ?? null;
     this.observedBasic.delete(details.requestId);
+    this.nativeAuthFallbacks.delete(details.requestId);
     if (isFinal) this.bypassedRequests.delete(details.requestId);
 
     const win = sub ?? obs;
@@ -571,7 +675,7 @@ export class HttpAuthManager {
     if (this.recentSuccesses.has(dedupeKey)) return;
     this.recentSuccesses.set(dedupeKey, now);
 
-    const windowId = win.windowId ?? (await this.getTabWindowId(win.tabId));
+    const windowId = win.windowId ?? (await this.getTabInfo(win.tabId)).windowId;
     await this.deps.onAuthSuccess?.({
       url: win.url,
       captureUrl: win.captureUrl,
@@ -588,6 +692,7 @@ export class HttpAuthManager {
   handleError(requestId: string): void {
     void this.takeSubmitted(requestId);
     this.observedBasic.delete(requestId);
+    this.nativeAuthFallbacks.delete(requestId);
     this.bypassedRequests.delete(requestId);
 
     const nextQueue: ActiveHttpAuthGroup[] = [];
@@ -633,6 +738,19 @@ export class HttpAuthManager {
   }
 
   handleTabClosed(tabId: number): void {
+    for (const [reqId, rec] of this.nativeAuthFallbacks) {
+      if (rec.tabId === tabId) {
+        this.nativeAuthFallbacks.delete(reqId);
+        this.bypassedRequests.delete(reqId);
+      }
+    }
+    for (const [reqId, rec] of this.observedBasic) {
+      if (rec.tabId === tabId) {
+        this.observedBasic.delete(reqId);
+        this.bypassedRequests.delete(reqId);
+      }
+    }
+
     const nextQueue: ActiveHttpAuthGroup[] = [];
     for (const group of this.queue) {
       const kept: AuthWaiter[] = [];
@@ -675,6 +793,7 @@ export class HttpAuthManager {
     if (cur) this.resolveWaiters(cur.waiters, { cancel: true });
     for (const group of queued) this.resolveWaiters(group.waiters, { cancel: true });
     this.observedBasic.clear();
+    this.nativeAuthFallbacks.clear();
     this.bypassedRequests.clear();
     this.recentSuccesses.clear();
     await this.clearAllSubmitted();
