@@ -13,8 +13,12 @@ import {
   extractSubmittedCredentials,
   fillField,
   fillGeneratedPassword,
+  hasVisibleMaskedInput,
   inspectLoginContext,
   isEditable,
+  isNonLoginSecretField,
+  isNonUsernameField,
+  isSearchField,
 } from './autofillEngine';
 
 // Guard against double-injection (manifest content_script + programmatic injection).
@@ -49,16 +53,27 @@ if (!w[flag]) {
     }
   };
 
-  const refreshDraft = (scope: Element | Document) => {
+  const captureScopeFor = (el: Element): Element | Document =>
+    el.closest('form, [role="dialog"], dialog') ?? document;
+
+  const refreshDraft = (scope: Element | Document, editedInput?: HTMLInputElement) => {
     const creds = extractSubmittedCredentials(scope);
-    if (!creds) return;
+    if (!creds) {
+      if (hasVisibleMaskedInput(scope) || editedInput?.type === 'password') {
+        draft.password = '';
+      }
+      return;
+    }
     if (creds.username) draft.username = creds.username;
     if (creds.password) draft.password = creds.password;
+    else if (editedInput?.type === 'password') draft.password = '';
   };
 
   const sendCapture = (scope: Element | Document | null, allowStepUsername: boolean) => {
     if (!/^https?:/i.test(location.href)) return;
-    const extracted = extractSubmittedCredentials(scope ?? document);
+    const targetScope = scope ?? document;
+    const extracted = extractSubmittedCredentials(targetScope);
+    if (!extracted && hasVisibleMaskedInput(targetScope)) return;
     const username = (extracted?.username || draft.username).trim();
     const password = extracted?.password || draft.password;
     const now = Date.now();
@@ -87,31 +102,49 @@ if (!w[flag]) {
     }
   };
 
+  const NON_SUBMIT_ROLES = new Set(['combobox', 'tab', 'switch', 'menuitem', 'option']);
+  const NON_SUBMIT_BTN_RE =
+    /(show|hide|toggle|visibility|reveal|eye|cancel|back|forgot|reset|clear|close|copy|paste|generate|refresh|reload|test|fetch|load|check|verify|validate|delete|remove|revoke|disconnect|unlink|edit|dismiss|skip|help|info|menu|dropdown|select|choose|upload|download|export|import|print|share|search|filter|add.?header|add.?field|add.?key|add.?provider)/;
+  const AUTH_SUBMIT_BTN_RE =
+    /(log.?in|sign.?in|register|sign.?up|continue|next|unlock|authenticate|đăng nhập|tiếp tục)/;
+
   const isSubmitLikeButton = (btn: Element): boolean => {
-    const meta = [
+    const role = (btn.getAttribute('role') ?? '').toLowerCase();
+    if (
+      btn.getAttribute('aria-haspopup') ||
+      btn.hasAttribute('aria-expanded') ||
+      NON_SUBMIT_ROLES.has(role)
+    ) {
+      return false;
+    }
+    const labelMeta = [
       btn.textContent ?? '',
       btn.getAttribute('aria-label') ?? '',
       btn.getAttribute('title') ?? '',
+    ]
+      .join(' ')
+      .trim()
+      .toLowerCase();
+    const attrMeta = [
+      labelMeta,
       btn.id,
       typeof btn.className === 'string' ? btn.className : '',
     ]
       .join(' ')
       .toLowerCase();
-    if (/(show|hide|toggle|visibility|reveal|eye|cancel|back|forgot|reset|clear|close)/.test(meta)) {
-      return false;
-    }
+    if (NON_SUBMIT_BTN_RE.test(attrMeta)) return false;
     const tag = btn.tagName;
     const type = (btn.getAttribute('type') ?? '').toLowerCase();
     if (tag === 'INPUT' && type === 'submit') return true;
-    if (tag === 'BUTTON' && (type === 'submit' || (type === '' && !!btn.closest('form')))) return true;
-    return /(log.?in|sign.?in|submit|continue|next|register|sign.?up|create|save|confirm|đăng nhập|tiếp tục)/.test(meta);
+    if (tag === 'BUTTON' && type === 'submit') return true;
+    return AUTH_SUBMIT_BTN_RE.test(labelMeta);
   };
 
   const onFieldEdit = (e: Event) => {
     const t = e.composedPath()[0];
     if (!(t instanceof HTMLInputElement)) return;
     if (['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'hidden'].includes(t.type)) return;
-    refreshDraft(t.form ?? document);
+    refreshDraft(captureScopeFor(t), t);
   };
 
   document.addEventListener('input', onFieldEdit, { capture: true, passive: true });
@@ -129,7 +162,9 @@ if (!w[flag]) {
     (e) => {
       if (e.key !== 'Enter') return;
       const t = e.composedPath()[0];
-      if (t instanceof HTMLInputElement) sendCapture(t.form ?? document, true);
+      if (!(t instanceof HTMLInputElement)) return;
+      if (isSearchField(t) || isNonLoginSecretField(t) || (!t.form && isNonUsernameField(t))) return;
+      sendCapture(captureScopeFor(t), true);
     },
     { capture: true, passive: true },
   );
@@ -140,7 +175,7 @@ if (!w[flag]) {
       if (!(t instanceof Element)) return;
       const btn = t.closest('button, input[type="submit"], input[type="button"], [role="button"]');
       if (!btn || !isSubmitLikeButton(btn)) return;
-      sendCapture(btn.closest('form') ?? document, true);
+      sendCapture(captureScopeFor(btn), true);
     },
     { capture: true, passive: true },
   );

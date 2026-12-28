@@ -112,6 +112,39 @@ describe('field detection', () => {
     expect($<HTMLInputElement>('#sub').value).toBe('');
     expect($<HTMLInputElement>('#p').value).toBe('s3cret');
   });
+
+  it('ignores API key, Base URL, client secret, webhook secret, SMTP, CVV, and masked OTP fields', () => {
+    // Unassociated React/Tailwind Base URL + API Key with wrapped password input
+    html(`
+      <form>
+        <div><label>Base URL</label><input id="base" type="text" value="https://magpie.xn--yia.net"></div>
+        <div><label>API Key</label><div><input id="key" type="password" value="sk-12345"></div></div>
+      </form>
+    `);
+    expect(findLoginFields()).toEqual({ username: null, password: null, otp: null });
+
+    // Placeholders only (no labels/names)
+    html(`
+      <form>
+        <input placeholder="https://api.openai.com/v1" value="https://magpie.xn--yia.net">
+        <input type="password" placeholder="sk-..." value="my-secret">
+      </form>
+    `);
+    expect(findLoginFields()).toEqual({ username: null, password: null, otp: null });
+
+    // Masked OTP and 2FA code
+    html('<input id="otp1" type="password" autocomplete="one-time-code" value="123456">');
+    expect(findLoginFields().password).toBeNull();
+    expect(findLoginFields().otp?.id).toBe('otp1');
+
+    html('<label>2FA Code</label><input id="otp2" type="password" value="654321">');
+    expect(findLoginFields().password).toBeNull();
+    expect(findLoginFields().otp?.id).toBe('otp2');
+
+    // Vaultwarden Master Password must still be detected as password (not "master key")
+    html('<form><label>Master Password</label><input id="mp" type="password"></form>');
+    expect(findLoginFields().password?.id).toBe('mp');
+  });
 });
 
 describe('inspectLoginContext (read-only Step 2 username matching)', () => {
@@ -231,6 +264,127 @@ describe('extractSubmittedCredentials (passive login capture)', () => {
     html('<form id="s2"><input type="hidden" name="username" value="step1@x.io"><input type="password" value="my-pw"></form>');
     expect(extractSubmittedCredentials($('#s2'))).toEqual({ username: 'step1@x.io', password: 'my-pw' });
   });
+
+  it('rejects app.mypersonas.net-style API key & Base URL configuration forms', () => {
+    // Unassociated React/Tailwind labels
+    html(`
+      <form id="f1">
+        <div><label>Base URL</label><input type="text" value="https://magpie.xn--yia.net"></div>
+        <div><label>API Key</label><div><input type="password" value="sk-proj-secret"></div></div>
+      </form>
+    `);
+    expect(extractSubmittedCredentials($('#f1'))).toBeNull();
+
+    // Placeholders only
+    html(`
+      <form id="f2">
+        <input placeholder="https://api.openai.com/v1" value="https://magpie.xn--yia.net">
+        <input type="password" placeholder="sk-..." value="custom-key-123">
+      </form>
+    `);
+    expect(extractSubmittedCredentials($('#f2'))).toBeNull();
+
+    // Zero labels, names, or placeholders — URL value in companion input
+    html(`
+      <form id="f3">
+        <input value="https://magpie.xn--yia.net">
+        <input type="password" value="custom-api-key">
+      </form>
+    `);
+    expect(extractSubmittedCredentials($('#f3'))).toBeNull();
+
+    // Standalone API key field
+    html('<form id="f4"><label>OpenAI API Key</label><input type="password" value="sk-proj-abc"></form>');
+    expect(extractSubmittedCredentials($('#f4'))).toBeNull();
+
+    // Non-login dialog/form heading with generic text + masked input
+    html(`
+      <form id="f5">
+        <h2>Custom API Provider</h2>
+        <input value="Magpie">
+        <input type="password" value="mykey123">
+      </form>
+    `);
+    expect(extractSubmittedCredentials($('#f5'))).toBeNull();
+
+    // Table layout API key row
+    html(`
+      <form id="f6">
+        <table><tr><th>API Key</th><td><input type="password" value="tbl-secret"></td></tr></table>
+      </form>
+    `);
+    expect(extractSubmittedCredentials($('#f6'))).toBeNull();
+  });
+
+  it('rejects Client Secret, Webhook Signing Secret, SMTP, CVV, and masked OTP forms', () => {
+    html(`
+      <form id="oauth">
+        <label>Client ID</label><input value="cid-123">
+        <label>Client Secret</label><input type="password" value="csec-456">
+      </form>
+    `);
+    expect(extractSubmittedCredentials($('#oauth'))).toBeNull();
+
+    html(`
+      <form id="wh">
+        <label>Webhook URL</label><input type="url" value="https://hooks.example.com/in">
+        <label>Signing Secret</label><input type="password" value="whsec_abc">
+      </form>
+    `);
+    expect(extractSubmittedCredentials($('#wh'))).toBeNull();
+
+    html(`
+      <form id="smtp">
+        <label>SMTP Host</label><input value="smtp.example.com">
+        <label>SMTP Username</label><input value="mailer">
+        <label>SMTP Password</label><input type="password" value="smtp-pass">
+      </form>
+    `);
+    expect(extractSubmittedCredentials($('#smtp'))).toBeNull();
+
+    html(`
+      <form id="card">
+        <label>Card Number</label><input value="4111111111111111">
+        <label>CVV</label><input type="password" value="123">
+      </form>
+    `);
+    expect(extractSubmittedCredentials($('#card'))).toBeNull();
+
+    html('<form id="otp1"><input type="password" autocomplete="one-time-code" value="123456"></form>');
+    expect(extractSubmittedCredentials($('#otp1'))).toBeNull();
+
+    html('<form id="otp2"><label>2FA Code</label><input type="password" value="654321"></form>');
+    expect(extractSubmittedCredentials($('#otp2'))).toBeNull();
+  });
+
+  it('still captures self-hosted login with Server URL, change-password, unlabeled login, and Master Password', () => {
+    html(`
+      <form id="selfhosted">
+        <label>Server URL</label><input type="url" value="https://vw.xn--yia.net">
+        <label>Email</label><input type="email" name="email" value="alice@example.com">
+        <label>Password</label><input type="password" name="password" value="s3cret">
+      </form>
+    `);
+    expect(extractSubmittedCredentials($('#selfhosted'))).toEqual({
+      username: 'alice@example.com',
+      password: 's3cret',
+    });
+
+    html(`
+      <form id="chpw">
+        <input type="password" autocomplete="current-password" value="old-pw">
+        <input type="password" autocomplete="new-password" value="new-pw">
+        <input type="password" name="confirm" value="new-pw">
+      </form>
+    `);
+    expect(extractSubmittedCredentials($('#chpw'))).toEqual({ username: '', password: 'new-pw' });
+
+    html('<form id="unlabeled"><input id="x" name="field1" value="alice"><input id="p" type="password" value="pw"></form>');
+    expect(extractSubmittedCredentials($('#unlabeled'))).toEqual({ username: 'alice', password: 'pw' });
+
+    html('<form id="master"><label>Master Password</label><input type="password" value="vault-master-pw"></form>');
+    expect(extractSubmittedCredentials($('#master'))).toEqual({ username: '', password: 'vault-master-pw' });
+  });
 });
 
 describe('filling', () => {
@@ -314,7 +468,10 @@ describe('zero page overlay guarantee', () => {
 
   it('the content script only attaches a passive contextmenu listener', async () => {
     const stub = {
-      runtime: { onMessage: { addListener: vi.fn() } },
+      runtime: {
+        onMessage: { addListener: vi.fn() },
+        sendMessage: vi.fn(() => Promise.resolve({ ok: true })),
+      },
     };
     (globalThis as unknown as { chrome: unknown }).chrome = stub;
     const spy = vi.spyOn(document, 'addEventListener');
@@ -338,6 +495,73 @@ describe('zero page overlay guarantee', () => {
     html('<p>no fields</p>');
     listener({ type: 'AUTOFILL_LOGIN', username: 'u', password: 'p' }, {}, silent);
     expect(silent).not.toHaveBeenCalled();
+  });
+
+  it('does not emit CAPTURE_LOGIN for API key forms on Save, unlabeled icon button, Enter, or pagehide, but emits for real logins', () => {
+    const sendMessage = (
+      globalThis as unknown as { chrome: { runtime: { sendMessage: ReturnType<typeof vi.fn> } } }
+    ).chrome.runtime.sendMessage;
+    sendMessage.mockClear();
+
+    const capturedLogins = () =>
+      sendMessage.mock.calls.filter(
+        (call) => (call[0] as { type?: string } | undefined)?.type === 'CAPTURE_LOGIN',
+      );
+
+    // Real login submission via button[type="button"] "Sign in" MUST emit CAPTURE_LOGIN
+    html(`
+      <form id="login-form">
+        <input id="email" type="email" name="email" value="alice@example.com">
+        <input id="pw" type="password" name="password" value="ValidPass!1">
+        <button id="signin" type="button">Sign in</button>
+      </form>
+    `);
+    $('#pw').dispatchEvent(new Event('input', { bubbles: true }));
+    $('#signin').click();
+    expect(capturedLogins()).toHaveLength(1);
+    expect(capturedLogins()[0][0]).toMatchObject({
+      type: 'CAPTURE_LOGIN',
+      username: 'alice@example.com',
+      password: 'ValidPass!1',
+    });
+
+    // Switching to an API key form must clear draft and NEVER emit CAPTURE_LOGIN
+    sendMessage.mockClear();
+    html(`
+      <form id="api-form">
+        <div><label>Base URL</label><input id="base" value="https://magpie.xn--yia.net"></div>
+        <div><label>API Key</label><input id="k" type="password" value="sk-live-secret"></div>
+        <button id="save">Save</button>
+        <button id="icon"><svg></svg></button>
+        <button id="submit-api" type="submit">Apply</button>
+      </form>
+    `);
+    $('#base').dispatchEvent(new Event('input', { bubbles: true }));
+    $('#base').dispatchEvent(new Event('change', { bubbles: true }));
+    $('#k').dispatchEvent(new Event('input', { bubbles: true }));
+    $('#k').dispatchEvent(new Event('change', { bubbles: true }));
+    $('#save').click();
+    $('#icon').click();
+    $('#submit-api').click();
+    $('#k').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    window.dispatchEvent(new Event('pagehide'));
+    expect(capturedLogins()).toHaveLength(0);
+
+    // Second real login with different password still emits cleanly on form submit
+    html(`
+      <form id="login-form-2">
+        <input id="email2" type="email" name="email" value="bob@example.com">
+        <input id="pw2" type="password" name="password" value="OtherPass!2">
+        <button type="submit">Continue</button>
+      </form>
+    `);
+    $('#login-form-2').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    expect(capturedLogins()).toHaveLength(1);
+    expect(capturedLogins()[0][0]).toMatchObject({
+      type: 'CAPTURE_LOGIN',
+      username: 'bob@example.com',
+      password: 'OtherPass!2',
+    });
   });
 });
 
