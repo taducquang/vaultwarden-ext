@@ -385,6 +385,118 @@ describe('extractSubmittedCredentials (passive login capture)', () => {
     html('<form id="master"><label>Master Password</label><input type="password" value="vault-master-pw"></form>');
     expect(extractSubmittedCredentials($('#master'))).toEqual({ username: '', password: 'vault-master-pw' });
   });
+
+  it('rejects Vaultwarden/Bitwarden and generic password-manager item-editor forms and external-service dialogs', () => {
+    // Vaultwarden/Bitwarden "New login" modal (e.g. MetaWallet) with explicit Username + Password
+    html(`
+      <form id="bw-modal" role="dialog">
+        <h2>New login</h2>
+        <label>Item name</label><input type="text" value="MetaWallet">
+        <label>Username</label><input type="text" name="username" value="MetaWallet">
+        <label>Password</label><input id="bw-pw" type="password" name="password" value="SuperSecret#1">
+        <label>URI 1</label><input type="text" value="https://metawallet.example">
+        <label>Notes</label><textarea></textarea>
+        <button type="submit">Save</button>
+      </form>
+    `);
+    expect(extractSubmittedCredentials($('#bw-modal'))).toBeNull();
+    // Password generator (Alt+Shift+G) MUST still work on Vaultwarden's item password input
+    expect(fillGeneratedPassword($('#bw-pw'), 'GenItemPw!99')).toBe(true);
+    expect($<HTMLInputElement>('#bw-pw').value).toBe('GenItemPw!99');
+
+    // Localized (Vietnamese) Vaultwarden modal with Angular formControlName attributes
+    html(`
+      <app-vault-add-edit>
+        <form id="bw-vi">
+          <h2>Mục đăng nhập mới</h2>
+          <select formcontrolname="folderId"><option>No folder</option></select>
+          <input type="text" name="username" value="MetaWallet">
+          <input type="password" name="password" value="ViSecret#2">
+          <input type="text" formcontrolname="uris" value="https://metawallet.example">
+        </form>
+      </app-vault-add-edit>
+    `);
+    expect(extractSubmittedCredentials($('#bw-vi'))).toBeNull();
+
+    // Language-independent Bitwarden formControlName="totp" without app-vault-add-edit wrapper
+    html(`
+      <form id="bw-ctrl">
+        <h2>Nouvelle entrée</h2>
+        <input type="text" name="username" value="MetaWallet">
+        <input type="password" name="password" value="FrSecret#3">
+        <input type="text" formcontrolname="totp" value="JBSWY3DPEHPK3PXP">
+      </form>
+    `);
+    expect(extractSubmittedCredentials($('#bw-ctrl'))).toBeNull();
+
+    // Generic password-manager item form (URI + Folder select + Username + Password)
+    html(`
+      <form id="generic-pm">
+        <h2>Credentials</h2>
+        <label for="f-sel">Folder</label><select id="f-sel"><option>Personal</option></select>
+        <label>Username</label><input type="text" name="username" value="MetaWallet">
+        <label>Password</label><input type="password" name="password" value="GenSecret#4">
+        <label>Website URI</label><input type="text" value="https://metawallet.example">
+      </form>
+    `);
+    expect(extractSubmittedCredentials($('#generic-pm'))).toBeNull();
+
+    // External-service dialogs with plain Username + Password
+    html(`
+      <form id="proxy-dlg">
+        <h2>Add Proxy</h2>
+        <label>Username</label><input type="text" name="username" value="proxyuser">
+        <label>Password</label><input type="password" name="password" value="proxypass">
+      </form>
+    `);
+    expect(extractSubmittedCredentials($('#proxy-dlg'))).toBeNull();
+
+    html(`
+      <form id="smtp-dlg">
+        <h2>SMTP Settings</h2>
+        <label>Username</label><input type="text" name="username" value="mailer">
+        <label>Password</label><input type="password" name="password" value="smtppass">
+      </form>
+    `);
+    expect(extractSubmittedCredentials($('#smtp-dlg'))).toBeNull();
+
+    // Hash-routed Vaultwarden pages (#/vault, #/organizations/org-1/vault, #/sends)
+    const origHref = location.href;
+    try {
+      html(`
+        <form id="plain-vault-form">
+          <input type="text" name="username" value="MetaWallet">
+          <input type="password" name="password" value="HashSecret#5">
+        </form>
+      `);
+      for (const hash of ['#/vault', '#/organizations/org-1/vault', '#/sends']) {
+        history.replaceState(null, '', `/${hash}`);
+        expect(extractSubmittedCredentials($('#plain-vault-form')), hash).toBeNull();
+      }
+
+      // Vaultwarden/Bitwarden #/login page on another instance MUST still capture
+      history.replaceState(null, '', '/#/login');
+      expect(extractSubmittedCredentials($('#plain-vault-form'))).toEqual({
+        username: 'MetaWallet',
+        password: 'HashSecret#5',
+      });
+    } finally {
+      history.replaceState(null, '', origHref);
+    }
+
+    // Legitimate site with heading "My Wallet" + Email + Password MUST still capture
+    html(`
+      <form id="wallet-login">
+        <h2>My Wallet</h2>
+        <label>Email</label><input type="email" name="email" value="alice@example.com">
+        <label>Password</label><input type="password" name="password" value="WalletPass!1">
+      </form>
+    `);
+    expect(extractSubmittedCredentials($('#wallet-login'))).toEqual({
+      username: 'alice@example.com',
+      password: 'WalletPass!1',
+    });
+  });
 });
 
 describe('filling', () => {

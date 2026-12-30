@@ -195,6 +195,9 @@ async function handleCapturedLogin(
     { url: msg.url, title: msg.title, username, password: msg.password },
     sm.getLogins(),
     neverHosts,
+    undefined,
+    undefined,
+    sm.getServerUrl(),
   );
   if (!prompt) return null;
 

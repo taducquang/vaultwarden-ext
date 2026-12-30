@@ -123,6 +123,54 @@ describe('evaluateCapturedLogin', () => {
       evaluateCapturedLogin({ url: 'chrome://extensions', username: 'u', password: 'p' }, [], []),
     ).toBeNull();
   });
+
+  it('never prompts on the configured Vaultwarden server origin, while allowing sibling subdomains and other ports', () => {
+    expect(
+      evaluateCapturedLogin(
+        { url: 'https://vw.xn--yia.net/#/vault', username: 'MetaWallet', password: 'secret-value' },
+        [],
+        [],
+        1000,
+        'vw1',
+        'https://vw.xn--yia.net',
+      ),
+    ).toBeNull();
+
+    expect(
+      evaluateCapturedLogin(
+        { url: 'https://vw.xn--yia.net/#/sends', username: 'MetaWallet', password: 'secret-value' },
+        [],
+        [],
+        1000,
+        'vw2',
+        'https://vw.xn--yia.net/#/login',
+      ),
+    ).toBeNull();
+
+    // Sibling subdomain must still prompt
+    expect(
+      evaluateCapturedLogin(
+        { url: 'https://design.xn--yia.net/login', username: 'alice', password: 'pw' },
+        [],
+        [],
+        1000,
+        'sib1',
+        'https://vw.xn--yia.net',
+      ),
+    ).toMatchObject({ id: 'sib1', host: 'design.xn--yia.net' });
+
+    // Different port must still prompt
+    expect(
+      evaluateCapturedLogin(
+        { url: 'http://localhost:3000/login', username: 'alice', password: 'pw' },
+        [],
+        [],
+        1000,
+        'port1',
+        'http://localhost:8080',
+      ),
+    ).toMatchObject({ id: 'port1', host: 'localhost:3000' });
+  });
 });
 
 describe('SavePromptStore & never-save storage', () => {

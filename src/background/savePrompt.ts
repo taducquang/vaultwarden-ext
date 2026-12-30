@@ -38,11 +38,17 @@ export function evaluateCapturedLogin(
   neverSaveHosts: string[],
   now = Date.now(),
   id = `${now}-${Math.random().toString(36).slice(2, 8)}`,
+  serverUrl = '',
 ): PendingSavePrompt | null {
   const password = input.password ?? '';
   if (!password) return null;
   const parsed = parseUrl(input.url);
   if (!parsed) return null;
+
+  if (serverUrl) {
+    const srv = parseUrl(serverUrl);
+    if (srv && srv.protocol === parsed.protocol && srv.host === parsed.host) return null;
+  }
 
   const host = parsed.host;
   const neverSet = new Set(neverSaveHosts.map((h) => h.trim().toLowerCase()));

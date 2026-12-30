@@ -78,8 +78,23 @@ const NON_LOGIN_FORM_CONTEXT_RE =
   /\b(api key|api keys|api settings|api config|api configuration|api provider|ai provider|custom provider|model provider|llm provider|provider settings|endpoint|webhook|webhooks|integration|integrations|service account|smtp|proxy|database|storage|payment|billing|credit card|checkout|wallet|license|encryption|ssh key|access token|bot token|mcp server|developer settings)\b/;
 const LOGIN_FORM_CONTEXT_RE =
   /\b(log in|sign in|login|signin|sign up|signup|register|create account|change password|update password|reset password|master password|unlock|authenticate)\b/;
+const STRICT_NON_LOGIN_HEADING_RE =
+  /\b(new item|add item|edit item|create item|new login|add login|edit login|save login|new send|add send|edit send|create send|new secret|add secret|edit secret|create secret|new credential|add credential|edit credential|create credential|new card|add card|edit card|new identity|add identity|edit identity|new ssh key|add ssh key|edit ssh key|add password|new password entry|edit password entry|vault item|api key|api keys|api settings|api config|api configuration|api provider|ai provider|custom provider|model provider|llm provider|provider settings|add provider|edit provider|smtp settings|smtp config|smtp server|add smtp|proxy settings|proxy config|add proxy|edit proxy|database settings|database connection|database config|add database|webhook settings|add webhook|edit webhook|mcp server|service account|oauth app|add integration|edit integration|credit card)\b/;
+const AUTH_ACTION_HEADING_RE =
+  /\b(log in|sign in|signin|sign up|signup|register|create account|change password|update password|reset password|master password|unlock|authenticate)\b/;
 const NON_LOGIN_PATH_RE =
   /\/(api[-_]?keys?|integrations?|providers?|webhooks?|billing|checkout|payment|tokens?|secrets?|mcp|connectors?)\b/i;
+const BW_VAULT_COMPONENT_SEL =
+  'app-vault-add-edit, vault-add-edit, app-cipher-form, cipher-form, vault-cipher-form, app-send-add-edit, send-add-edit, bit-vault-add-edit';
+const BW_ITEM_CONTROL_SEL =
+  '[formcontrolname="folderId"], [formcontrolname="uris"], [formcontrolname="loginUri"], [formcontrolname="totp"], [id^="loginUri"], [id="loginTotp"], [name="loginTotp"]';
+const VAULT_HASH_ROUTE_RE = /#\/(?:vault|sends|organizations\/[^/?#]+\/vault)(?:[/?#]|$)/i;
+const VAULT_PATH_ROUTE_RE = /(?:^|#|\/)(?:vault|sends|organizations\/[^/?#]+\/vault)(?:[/?#]|$)/i;
+const VAULT_AUTH_ROUTE_RE =
+  /(?:^|#|\/)(?:login|sign[-_]?in|sign[-_]?up|register|lock|unlock|2fa|two[-_]?factor|change[-_]?password|set[-_]?password|reset[-_]?password)(?:[/?#]|$)/i;
+const VAULT_MANAGER_TITLE_RE = /\b(bitwarden|vaultwarden|passbolt|keeweb|1password|proton pass)\b/i;
+const VAULT_ITEM_FIELD_RE = /\b(uri|uris|login uri|website uri|website url|authenticator key|totp)\b/;
+const VAULT_CONTAINER_SELECT_RE = /\b(folder|collection|vault|category|ownership)\b/;
 
 function collectInputs(root: Document | ShadowRoot | Element, out: HTMLInputElement[]) {
   const inputs = root.querySelectorAll('input');
@@ -479,6 +494,80 @@ export function inspectLoginContext(candidateUsernames: string[], root: Document
  * Handles classic login forms, signup forms (2 matching passwords), change-password forms
  * (current + 2 matching new passwords), and Step-1 username-only pages (password = '').
  */
+function selectMeta(sel: HTMLSelectElement): string {
+  const parts: string[] = [sel.name, sel.id, sel.getAttribute('aria-label') ?? ''];
+  if (sel.labels) sel.labels.forEach((l) => parts.push(l.textContent ?? ''));
+  const lb = sel.getAttribute('aria-labelledby');
+  if (lb) {
+    for (const id of lb.split(/\s+/)) {
+      const t = sel.ownerDocument.getElementById(id)?.textContent;
+      if (t) parts.push(t);
+    }
+  }
+  return normalizeMetaText(parts.join(' '));
+}
+
+function containerHeadingText(container: Element): string {
+  return normalizeMetaText(
+    Array.from(container.querySelectorAll('h1, h2, h3, h4, legend, [role="heading"]'))
+      .map((el) => el.textContent?.trim() ?? '')
+      .filter((t) => t.length > 0 && t.length <= 120)
+      .join(' '),
+  );
+}
+
+function isVaultItemEditorContext(
+  scope: Document | ShadowRoot | Element,
+  pwInput: HTMLInputElement,
+  allInputs: HTMLInputElement[],
+  hasExplicitPwAc: boolean,
+): boolean {
+  if (pwInput.closest(BW_VAULT_COMPONENT_SEL)) return true;
+
+  const doc = scope instanceof Document ? scope : scope.ownerDocument;
+  const loc = doc?.defaultView?.location;
+  const route = `${loc?.pathname ?? ''} ${loc?.hash ?? ''}`;
+  if (route.trim() && !VAULT_AUTH_ROUTE_RE.test(route)) {
+    if (VAULT_HASH_ROUTE_RE.test(route)) return true;
+    if (
+      VAULT_PATH_ROUTE_RE.test(route) &&
+      (VAULT_MANAGER_TITLE_RE.test(doc?.title ?? '') || Boolean(doc?.querySelector('app-root, bit-dialog')))
+    ) {
+      return true;
+    }
+  }
+
+  const container =
+    pwInput.closest('form, [role="dialog"], dialog') ??
+    (scope instanceof Element ? scope : null);
+  if (!container) return false;
+
+  if (container.querySelector(BW_ITEM_CONTROL_SEL)) return true;
+
+  const containerInputs = allInputs.filter((i) => container.contains(i));
+  const hasVaultItemField = containerInputs.some((i) => VAULT_ITEM_FIELD_RE.test(semanticMeta(i)));
+  if (hasVaultItemField) {
+    if (container.querySelector('textarea')) return true;
+    const selects = container.querySelectorAll('select');
+    for (const sel of selects) {
+      if (VAULT_CONTAINER_SELECT_RE.test(selectMeta(sel))) return true;
+    }
+  }
+
+  if (!hasExplicitPwAc) {
+    const headingText = containerHeadingText(container);
+    if (
+      headingText &&
+      STRICT_NON_LOGIN_HEADING_RE.test(headingText) &&
+      !AUTH_ACTION_HEADING_RE.test(headingText)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export function extractSubmittedCredentials(
   scope: Document | ShadowRoot | Element = document,
 ): { username: string; password: string } | null {
@@ -491,14 +580,18 @@ export function extractSubmittedCredentials(
   if (rawMasked.length > 0 && pwInputs.length === 0) return null;
 
   let password = '';
+  let primaryPwInput: HTMLInputElement | null = null;
   if (pwInputs.length === 1) {
-    password = pwInputs[0].value;
+    primaryPwInput = pwInputs[0];
+    password = primaryPwInput.value;
   } else if (pwInputs.length === 2) {
     if (!pwInputs[0].value || pwInputs[0].value !== pwInputs[1].value) return null;
-    password = pwInputs[0].value;
+    primaryPwInput = pwInputs[0];
+    password = primaryPwInput.value;
   } else if (pwInputs.length >= 3) {
     if (!pwInputs[1].value || pwInputs[1].value !== pwInputs[2].value) return null;
-    password = pwInputs[1].value;
+    primaryPwInput = pwInputs[1];
+    password = primaryPwInput.value;
   }
 
   const fields = findLoginFields(scope);
@@ -523,6 +616,12 @@ export function extractSubmittedCredentials(
     }
   }
   if (isUrlLikeValue(username)) username = '';
+
+  if (password && primaryPwInput) {
+    const pwAc = (primaryPwInput.getAttribute('autocomplete') ?? '').toLowerCase();
+    const hasExplicitPwAc = EXPLICIT_PASSWORD_AC_RE.test(pwAc);
+    if (isVaultItemEditorContext(scope, primaryPwInput, all, hasExplicitPwAc)) return null;
+  }
 
   if (password && pwInputs.length === 1) {
     const pwInput = pwInputs[0];
@@ -554,12 +653,7 @@ export function extractSubmittedCredentials(
       pwInput.closest('form, [role="dialog"], dialog') ??
       (scope instanceof Element ? scope : null);
     if (container && !hasExplicitUser && !hasExplicitPwAc) {
-      const headingText = normalizeMetaText(
-        Array.from(container.querySelectorAll('h1, h2, h3, h4, legend, [role="heading"]'))
-          .map((el) => el.textContent?.trim() ?? '')
-          .filter((t) => t.length > 0 && t.length <= 120)
-          .join(' '),
-      );
+      const headingText = containerHeadingText(container);
       if (
         headingText &&
         NON_LOGIN_FORM_CONTEXT_RE.test(headingText) &&
@@ -569,12 +663,13 @@ export function extractSubmittedCredentials(
       }
     }
 
-    // Guard 3: API/config-only URL path without explicit login signals
+    // Guard 3: API/config-only URL path or hash route without explicit login signals
     const doc = scope instanceof Document ? scope : scope.ownerDocument;
-    const pathname = doc?.defaultView?.location?.pathname ?? '';
+    const loc = doc?.defaultView?.location;
+    const route = `${loc?.pathname ?? ''} ${loc?.hash ?? ''}`;
     if (
-      pathname &&
-      NON_LOGIN_PATH_RE.test(pathname) &&
+      route.trim() &&
+      NON_LOGIN_PATH_RE.test(route) &&
       !hasExplicitUser &&
       !hasExplicitPwAc &&
       !hasExplicitPwMeta
